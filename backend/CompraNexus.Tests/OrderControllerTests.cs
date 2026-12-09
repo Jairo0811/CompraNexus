@@ -10,8 +10,6 @@ using Xunit;
 
 namespace CompraNexus.Tests;
 
-// Pruebas con EF InMemory: validan reglas de controlador, NO demuestran persistencia en SQL Server
-// ni el comportamiento de índices únicos (InMemory no los aplica).
 public class OrderControllerTests
 {
     private static CompraNexusDbContext NewDb() =>
@@ -22,35 +20,41 @@ public class OrderControllerTests
 
     private static async Task SeedAsync(CompraNexusDbContext db)
     {
+        var invType = new InventoryType { Name = "Mercancías Comerciales", DebitAccountId = 80, DebitAccountLabel = "80 - Compra de Mercancias" };
         var department = new Department { Name = "Tecnología" };
         var unit = new UnitMeasure { Description = "Unidad" };
         var supplier = new Supplier { TaxId = "101000001", CommercialName = "Proveedor" };
-        db.AddRange(department, unit, supplier);
+        db.AddRange(invType, department, unit, supplier);
         await db.SaveChangesAsync();
         db.Employees.Add(new Employee { Name = "Empleado", DepartmentId = department.Id });
-        db.Articles.Add(new Article { Description = "Laptop", Brand = "X", UnitMeasureId = unit.Id, Stock = 5 });
+        db.Articles.Add(new Article { Description = "Laptop", Brand = "X", UnitMeasureId = unit.Id, InventoryTypeId = invType.Id, Stock = 5 });
         await db.SaveChangesAsync();
     }
 
     private static PurchaseOrderInput Input(CompraNexusDbContext db, string number = "OC-1",
-        string status = "Borrador", decimal cost = 1500m, int quantity = 2) => new()
+        string status = "Borrador", decimal cost = 1500m, int quantity = 2, DateOnly? date = null) => new()
     {
-        Number = number, Status = status,
-        DepartmentId = db.Departments.Single().Id, EmployeeId = db.Employees.Single().Id,
-        SupplierId = db.Suppliers.Single().Id,
-        Lines = [new PurchaseOrderLineInput { ArticleId = db.Articles.Single().Id, Quantity = quantity, UnitCost = cost }]
+        Number = number,
+        OrderDate = date ?? new DateOnly(2026, 12, 8),
+        Status = status,
+        DepartmentId = db.Departments.First().Id,
+        EmployeeId = db.Employees.First().Id,
+        SupplierId = db.Suppliers.First().Id,
+        Lines = [new PurchaseOrderLineInput { ArticleId = db.Articles.First().Id, Quantity = quantity, UnitCost = cost }]
     };
 
     [Theory]
     [InlineData("Borrador", "Borrador", true)]
-    [InlineData("Borrador", "Confirmada", true)]
+    [InlineData("Borrador", "Aprobada", true)]
     [InlineData("Borrador", "Anulada", true)]
-    [InlineData("Confirmada", "Confirmada", true)]
-    [InlineData("Confirmada", "Anulada", true)]
-    [InlineData("Confirmada", "Borrador", false)]
+    [InlineData("Borrador", "Recibida", false)]
+    [InlineData("Aprobada", "Recibida", true)]
+    [InlineData("Aprobada", "Anulada", true)]
+    [InlineData("Aprobada", "Borrador", false)]
+    [InlineData("Recibida", "Contabilizada", true)]
+    [InlineData("Recibida", "Anulada", false)]
+    [InlineData("Contabilizada", "Anulada", false)]
     [InlineData("Anulada", "Borrador", false)]
-    [InlineData("Anulada", "Confirmada", false)]
-    [InlineData("Anulada", "Anulada", false)]
     public void OrderRules_Transitions(string from, string to, bool allowed) =>
         Assert.Equal(allowed, OrderRules.CanTransition(from, to));
 
@@ -81,66 +85,85 @@ public class OrderControllerTests
     }
 
     [Fact]
-    public async Task Update_RejectsConfirmadaBackToBorrador()
+    public async Task Workflow_ApproveAndReceive_UpdatesArticleStockAtomically()
     {
         await using var db = NewDb(); await SeedAsync(db);
         var controller = NewController(db);
-        await controller.Create(Input(db, status: "Confirmada"));
-        var id = db.PurchaseOrders.Single().Id;
-        Assert.IsType<ConflictObjectResult>(await controller.Update(id, Input(db, status: "Borrador")));
+        await controller.Create(Input(db, "OC-STOCK", status: OrderRules.Draft, quantity: 3));
+        var orderId = db.PurchaseOrders.Single().Id;
+
+        Assert.IsType<OkObjectResult>(await controller.Approve(orderId, CancellationToken.None));
+        Assert.Equal(OrderRules.Approved, db.PurchaseOrders.Single().Status);
+        Assert.Equal(5, db.Articles.Single().Stock); // Aprobar no cambia stock
+
+        var receiveRes = Assert.IsType<OkObjectResult>((await controller.Receive(orderId, CancellationToken.None)).Result);
+        var payload = Assert.IsType<ReceiveOrderResult>(receiveRes.Value);
+        Assert.Equal(OrderRules.Received, payload.Status);
+        Assert.Single(payload.StockAdjustments);
+        Assert.Equal(5, payload.StockAdjustments[0].PreviousStock);
+        Assert.Equal(3, payload.StockAdjustments[0].QuantityReceived);
+        Assert.Equal(8, payload.StockAdjustments[0].NewStock);
+        Assert.Equal(8, db.Articles.Single().Stock);
+
+        // No permite recibir dos veces
+        Assert.IsType<ConflictObjectResult>((await controller.Receive(orderId, CancellationToken.None)).Result);
     }
 
     [Fact]
-    public async Task Update_AnuladaIsFinal()
+    public async Task Update_BlocksEditingApprovedOrder()
     {
         await using var db = NewDb(); await SeedAsync(db);
         var controller = NewController(db);
-        await controller.Create(Input(db));
+        await controller.Create(Input(db, status: OrderRules.Approved));
         var id = db.PurchaseOrders.Single().Id;
-        Assert.IsType<NoContentResult>(await controller.Update(id, Input(db, status: "Anulada")));
-        Assert.IsType<ConflictObjectResult>(await controller.Update(id, Input(db, status: "Anulada")));
+        Assert.IsType<ConflictObjectResult>(await controller.Update(id, Input(db, status: OrderRules.Draft)));
     }
 
     [Fact]
-    public async Task Update_AllowsBorradorToConfirmada()
+    public async Task List_FiltersBySupplierAndDateRange()
     {
         await using var db = NewDb(); await SeedAsync(db);
+        var sup2 = new Supplier { TaxId = "102000002", CommercialName = "Otro Proveedor" };
+        db.Suppliers.Add(sup2);
+        await db.SaveChangesAsync();
+
         var controller = NewController(db);
-        await controller.Create(Input(db));
-        var id = db.PurchaseOrders.Single().Id;
-        Assert.IsType<NoContentResult>(await controller.Update(id, Input(db, status: "Confirmada")));
-        Assert.Equal("Confirmada", db.PurchaseOrders.Single().Status);
+        await controller.Create(Input(db, "OC-DEC-01", date: new DateOnly(2026, 12, 1)));
+        var input2 = Input(db, "OC-DEC-15", date: new DateOnly(2026, 12, 15));
+        input2.SupplierId = sup2.Id;
+        await controller.Create(input2);
+
+        var bySupplier = Assert.IsType<List<PurchaseOrderView>>(Assert.IsType<OkObjectResult>(
+            (await controller.List(null, null, sup2.Id, null, null, null, null)).Result).Value);
+        Assert.Single(bySupplier);
+        Assert.Equal("OC-DEC-15", bySupplier[0].Number);
+
+        var byDate = Assert.IsType<List<PurchaseOrderView>>(Assert.IsType<OkObjectResult>(
+            (await controller.List(null, null, null, null, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 20), null)).Result).Value);
+        Assert.Single(byDate);
+        Assert.Equal("OC-DEC-15", byDate[0].Number);
     }
 
     [Fact]
-    public async Task GenerateAccounting_CreatedCountsOnlyNewEntries()
+    public async Task GenerateAccounting_RequiresReceivedOrder_AndPersistsPendingWhenUnconfigured()
     {
         await using var db = NewDb(); await SeedAsync(db);
         var controller = NewController(db);
-        await controller.Create(Input(db, status: "Confirmada"));
+        await controller.Create(Input(db, "OC-ACC", status: OrderRules.Approved, cost: 150.50m, quantity: 1));
         var id = db.PurchaseOrders.Single().Id;
 
-        var first = Assert.IsType<AccountingResult>(Assert.IsType<OkObjectResult>(
-            await controller.GenerateAccounting(id, CancellationToken.None)).Value);
-        Assert.Equal(2, first.Created);   // DB + CR nuevos
-        Assert.Equal(2, first.Pending);   // sin servicio configurado quedan pendientes
+        // Aprobada sin recibir -> BadRequest
+        Assert.IsType<BadRequestObjectResult>((await controller.GenerateAccounting(id, CancellationToken.None)).Result);
+
+        await controller.Receive(id, CancellationToken.None);
+
+        var first = Assert.IsType<AccountingSendResult>(Assert.IsType<OkObjectResult>(
+            (await controller.GenerateAccounting(id, CancellationToken.None)).Result).Value);
         Assert.False(first.Configured);
-
-        var second = Assert.IsType<AccountingResult>(Assert.IsType<OkObjectResult>(
-            await controller.GenerateAccounting(id, CancellationToken.None)).Value);
-        Assert.Equal(0, second.Created);  // los pendientes existentes NO cuentan como creados
-        Assert.Equal(2, second.Pending);
-        Assert.Equal(2, db.AccountingEntries.Count());
-    }
-
-    [Fact]
-    public async Task GenerateAccounting_RejectsDraftOrder()
-    {
-        await using var db = NewDb(); await SeedAsync(db);
-        var controller = NewController(db);
-        await controller.Create(Input(db));
-        var id = db.PurchaseOrders.Single().Id;
-        Assert.IsType<BadRequestObjectResult>(await controller.GenerateAccounting(id, CancellationToken.None));
-        Assert.Empty(db.AccountingEntries);
+        Assert.Equal(AccountingStatus.Pending, first.Batch.Status);
+        Assert.Equal(2, first.Batch.Lines.Count);
+        Assert.Equal(150.50m, first.Batch.TotalDebit);
+        Assert.Equal(150.50m, first.Batch.TotalCredit);
+        Assert.Single(db.AccountingBatches);
     }
 }

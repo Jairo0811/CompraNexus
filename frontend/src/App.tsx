@@ -2,13 +2,14 @@ import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'reac
 import { useEffect, useState } from 'react';
 import {
   LayoutDashboard, Building2, Boxes, Ruler, Truck, ClipboardList, UsersRound,
-  ChartColumnIncreasing, Link2, Menu, X, LogOut, UserCircle,
+  ChartColumnIncreasing, Link2, Menu, X, LogOut, UserCircle, Layers,
 } from 'lucide-react';
 import { api, getSession, resetCsrfToken, SESSION_EXPIRED, errorMessage, type SessionUser } from './api';
 import { catalogs } from './catalogs';
 import { CatalogPage } from './pages/CatalogPage';
 import { Dashboard } from './pages/Dashboard';
 import { PurchaseOrders } from './pages/PurchaseOrders';
+import { OrderDetail } from './pages/OrderDetail';
 import { Reports } from './pages/Reports';
 import { Accounting } from './pages/Accounting';
 import { Login } from './pages/Login';
@@ -22,6 +23,7 @@ const nav = [
 const catalogsNav = [
   { path: '/catalogs/departments', text: 'Departamentos', Icon: Building2 },
   { path: '/catalogs/units', text: 'Unidades de medida', Icon: Ruler },
+  { path: '/catalogs/inventory-types', text: 'Tipos de inventario', Icon: Layers },
   { path: '/catalogs/suppliers', text: 'Proveedores', Icon: Truck },
   { path: '/catalogs/articles', text: 'Artículos', Icon: Boxes },
   { path: '/catalogs/employees', text: 'Empleados', Icon: UsersRound },
@@ -34,12 +36,14 @@ export default function App() {
   const [signingOut, setSigningOut] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
+
   useEffect(() => {
     let active = true;
     void getSession().then(user => { if (active) setSession(user); })
       .catch(e => { if (active) { setStartupError(errorMessage(e)); setSession(null); } });
     return () => { active = false; };
   }, []);
+
   useEffect(() => {
     const expired = () => { resetCsrfToken(); setSession(null); navigate('/login', { replace: true }); };
     window.addEventListener(SESSION_EXPIRED, expired);
@@ -70,9 +74,12 @@ export default function App() {
   const admin = session.role === 'Administrador';
   const canPurchase = admin || session.role === 'Compras';
   const canAccount = admin || session.role === 'Contabilidad';
-  const title = [...nav, ...catalogsNav].find(n => n.path === location.pathname)?.text ?? 'CompraNexus';
+  const title = location.pathname.startsWith('/orders/')
+    ? 'Detalle de orden y auditoría contable'
+    : [...nav, ...catalogsNav].find(n => n.path === location.pathname)?.text ?? 'CompraNexus';
+
   const drawNav = (items: typeof nav) => items.map(({ path, text, Icon }) => (
-    <NavLink key={path} end to={path} onClick={() => setMobileOpen(false)}
+    <NavLink key={path} end={path === '/'} to={path} onClick={() => setMobileOpen(false)}
       className={({ isActive }) => 'nav-item ' + (isActive ? 'selected' : '')}>
       <Icon size={18} strokeWidth={1.8} />{text}
     </NavLink>
@@ -112,6 +119,7 @@ export default function App() {
       <Routes>
         <Route path="/" element={<Dashboard/>}/>
         <Route path="/orders" element={<PurchaseOrders canPurchase={canPurchase} canAccount={canAccount}/>}/>
+        <Route path="/orders/:id" element={<OrderDetail canPurchase={canPurchase} canAccount={canAccount}/>}/>
         <Route path="/reports" element={<Reports/>}/>
         <Route path="/accounting" element={canAccount ? <Accounting/> : <Navigate to="/" replace/>}/>
         <Route path="/catalogs/:kind" element={canPurchase

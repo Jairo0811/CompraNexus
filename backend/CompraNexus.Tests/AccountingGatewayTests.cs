@@ -1,4 +1,6 @@
 using System.Net;
+using System.Text;
+using CompraNexus.Api.Contracts;
 using CompraNexus.Api.Controllers;
 using CompraNexus.Api.Data;
 using CompraNexus.Api.Domain;
@@ -11,138 +13,202 @@ using Xunit;
 
 namespace CompraNexus.Tests;
 
-// Usan EF InMemory y un servicio contable SIMULADO (FakeAccountingHandler).
 public class AccountingGatewayTests
 {
-    private sealed record Arrangement(CompraNexusDbContext Db, AccountingGateway Gateway, List<AccountingEntry> Entries);
+    private sealed record Arrangement(CompraNexusDbContext Db, AccountingGateway Gateway, PurchaseOrder Order);
 
-    private static async Task<Arrangement> ArrangeAsync(FakeAccountingHandler handler, string? maxAttempts = null, bool configured = true)
+    private static async Task<Arrangement> ArrangeAsync(
+        FakeAccountingHandler handler,
+        string? maxAttempts = null,
+        bool configured = true)
     {
         var db = new CompraNexusDbContext(new DbContextOptionsBuilder<CompraNexusDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+
         var settings = new Dictionary<string, string?>
         {
-            ["Accounting:InventoryTypeId"] = "1", ["Accounting:DebitAccount"] = "1401", ["Accounting:CreditAccount"] = "2101",
+            ["Accounting:AuxiliarySystemId"] = "7",
+            ["Accounting:DefaultDebitAccountId"] = "80",
+            ["Accounting:AccountsPayableAccountId"] = "82",
         };
-        if (configured) settings["Accounting:ServiceUrl"] = "http://contabilidad-simulada.test/asientos";
+        if (configured)
+        {
+            settings["Accounting:BaseUrl"] = "https://contabilidad-simulada.test";
+            settings["Accounting:ApiKey"] = "test-api-key-123";
+        }
         if (maxAttempts is not null) settings["Accounting:MaxAttempts"] = maxAttempts;
+
         var config = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+
+        var invType = new InventoryType { Name = "Mercancías", DebitAccountId = 80, DebitAccountLabel = "80 - Compra de Mercancias" };
+        var dep = new Department { Name = "Tecnología" };
+        var unit = new UnitMeasure { Description = "Unidad" };
+        var sup = new Supplier { TaxId = "101543219", CommercialName = "TechSolutions SRL" };
+        db.AddRange(invType, dep, unit, sup);
+        await db.SaveChangesAsync();
+
+        var emp = new Employee { Name = "Carlos", DepartmentId = dep.Id };
+        var art = new Article { Description = "Laptop", Brand = "Dell", UnitMeasureId = unit.Id, InventoryTypeId = invType.Id, Stock = 10 };
+        db.AddRange(emp, art);
+        await db.SaveChangesAsync();
+
         var order = new PurchaseOrder
         {
-            Number = "OC-3001", Status = "Confirmada", OrderDate = new DateOnly(2026, 10, 24),
-            Lines = [new PurchaseOrderLine { ArticleId = 1, UnitMeasureId = 1, Quantity = 2, UnitCost = 75.25m }]
+            Number = "OC-3001",
+            Status = OrderRules.Received,
+            OrderDate = new DateOnly(2026, 12, 8),
+            DepartmentId = dep.Id,
+            EmployeeId = emp.Id,
+            SupplierId = sup.Id,
+            Lines = [new PurchaseOrderLine { ArticleId = art.Id, UnitMeasureId = unit.Id, Quantity = 2, UnitCost = 75.25m }]
         };
         db.PurchaseOrders.Add(order);
         await db.SaveChangesAsync();
+
         var gateway = new AccountingGateway(new HttpClient(handler), config, db);
-        await gateway.PrepareAsync(order, CancellationToken.None);
-        return new Arrangement(db, gateway, await db.AccountingEntries.ToListAsync());
+        return new Arrangement(db, gateway, order);
     }
 
     [Fact]
-    public async Task Transmit_Success_SendsBalancedPayloadWithIdempotencyKey()
+    public async Task SendOrder_Created201_SendsAtomicBatchWithApiKeyAndMarksOrderAccounted()
     {
-        var handler = FakeAccountingHandler.Always(HttpStatusCode.OK);
+        var handler = FakeAccountingHandler.CreatedBatch(numeroAsiento: 77, total: 150.50m);
         var a = await ArrangeAsync(handler);
-        Assert.Equal(2, await a.Gateway.TransmitAsync(a.Entries, CancellationToken.None));
-        Assert.All(a.Entries, e => Assert.Equal(AccountingStatus.Sent, e.Status));
-        Assert.Equal(2, handler.Calls);
-        Assert.Equal(a.Entries.Select(e => e.JournalId.ToString()).Order(), handler.IdempotencyKeys.Order());
-        Assert.All(handler.Bodies, b => Assert.Contains("\"montoAsiento\":150.5", b));
-        Assert.Contains(handler.Bodies, b => b.Contains("\"tipoMovimiento\":\"DB\""));
-        Assert.Contains(handler.Bodies, b => b.Contains("\"tipoMovimiento\":\"CR\""));
+
+        var result = await a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None);
+
+        Assert.True(result.Configured);
+        Assert.False(result.AlreadySent);
+        Assert.Equal(AccountingStatus.Sent, result.Batch.Status);
+        Assert.Equal(201, result.Batch.HttpStatusCode);
+        Assert.Equal(77, result.Batch.ExternalEntryNumber);
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal("https://contabilidad-simulada.test/api/v1/public/entradas-contables/lote", handler.Urls[0]);
+        Assert.Equal("test-api-key-123", handler.ApiKeys[0]);
+        Assert.Contains("\"sistemaAuxiliarId\": 7", handler.Bodies[0]);
+        Assert.Contains("\"cuentaContableId\": 80", handler.Bodies[0]);
+        Assert.Contains("\"cuentaContableId\": 82", handler.Bodies[0]);
+        Assert.Contains("\"tipoMovimiento\": \"DB\"", handler.Bodies[0]);
+        Assert.Contains("\"tipoMovimiento\": \"CR\"", handler.Bodies[0]);
+        Assert.All(result.Batch.Lines, l =>
+        {
+            Assert.NotNull(l.ExternalLineId);
+            Assert.Equal(150.50m, l.PostBalance);
+        });
+
+        var refreshedOrder = await a.Db.PurchaseOrders.SingleAsync();
+        Assert.Equal(OrderRules.Accounted, refreshedOrder.Status);
+        Assert.NotNull(refreshedOrder.AccountedAtUtc);
     }
 
     [Fact]
-    public async Task Transmit_ServerError_IsRetriedWithSameIdempotencyKey()
+    public async Task SendOrder_Idempotent_NeverCallsWsTwiceAfterSent()
     {
+        var handler = FakeAccountingHandler.CreatedBatch(numeroAsiento: 88, total: 150.50m);
+        var a = await ArrangeAsync(handler);
+
+        var first = await a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None);
+        var second = await a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None);
+
+        Assert.False(first.AlreadySent);
+        Assert.True(second.AlreadySent);
+        Assert.Equal(88, second.Batch.ExternalEntryNumber);
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
+    public async Task SendOrder_ServerError_CanBeRetriedUntilSuccess()
+    {
+        var successBody = """{"mensaje":"OK","numeroAsiento":91,"cantidad":2,"totalDebitos":150.50,"totalCreditos":150.50,"entradas":[]}""";
         var handler = new FakeAccountingHandler((_, call) =>
-            new HttpResponseMessage(call <= 2 ? HttpStatusCode.InternalServerError : HttpStatusCode.OK));
+            call == 1
+                ? new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("error temporal") }
+                : new HttpResponseMessage(HttpStatusCode.Created) { Content = new StringContent(successBody, Encoding.UTF8, "application/json") });
         var a = await ArrangeAsync(handler);
-        Assert.Equal(0, await a.Gateway.TransmitAsync(a.Entries, CancellationToken.None));
-        Assert.All(a.Entries, e => { Assert.Equal(AccountingStatus.Error, e.Status); Assert.Equal(1, e.Attempts); });
 
-        Assert.Equal(2, await a.Gateway.TransmitAsync(a.Entries, CancellationToken.None));
-        Assert.All(a.Entries, e => { Assert.Equal(AccountingStatus.Sent, e.Status); Assert.Equal(2, e.Attempts); });
-        // Reintento seguro: cada asiento se reenvió con la misma clave de idempotencia.
-        Assert.Equal(4, handler.Calls);
-        Assert.Equal(handler.IdempotencyKeys.Take(2).Order(), handler.IdempotencyKeys.Skip(2).Order());
+        var first = await a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None);
+        Assert.Equal(AccountingStatus.Error, first.Batch.Status);
+        Assert.Equal(500, first.Batch.HttpStatusCode);
+        Assert.Equal(1, first.Batch.Attempts);
+
+        var retry = await a.Gateway.RetryBatchAsync(first.Batch.Id, CancellationToken.None);
+        Assert.Equal(AccountingStatus.Sent, retry.Batch.Status);
+        Assert.Equal(91, retry.Batch.ExternalEntryNumber);
+        Assert.Equal(2, retry.Batch.Attempts);
+        Assert.Equal(2, handler.Calls);
     }
 
     [Fact]
-    public async Task Transmit_Timeout_MarksErrorWithoutThrowing()
+    public async Task SendOrder_Timeout_MarksErrorWithHelpfulAzureColdStartMessage()
     {
         var a = await ArrangeAsync(FakeAccountingHandler.Timeout());
-        Assert.Equal(0, await a.Gateway.TransmitAsync(a.Entries, CancellationToken.None));
-        Assert.All(a.Entries, e => { Assert.Equal(AccountingStatus.Error, e.Status); Assert.False(string.IsNullOrEmpty(e.Response)); });
+
+        var result = await a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None);
+
+        Assert.Equal(AccountingStatus.Error, result.Batch.Status);
+        Assert.Null(result.Batch.HttpStatusCode);
+        Assert.Contains("Timeout", result.Batch.ErrorMessage);
     }
 
     [Fact]
-    public async Task Transmit_ClientError_IsRejectedAndNeverRetried()
+    public async Task SendOrder_BadRequest400_ParsesErrorPublicoDtoAndMarksRejected()
     {
-        var handler = FakeAccountingHandler.Always(HttpStatusCode.BadRequest, "{\"error\":\"cuenta invalida\"}");
+        var errorJson = """{"mensaje":"Asiento inválido","errores":["La cuenta 80 no permite movimientos"]}""";
+        var handler = FakeAccountingHandler.Always(HttpStatusCode.BadRequest, errorJson);
         var a = await ArrangeAsync(handler);
-        await a.Gateway.TransmitAsync(a.Entries, CancellationToken.None);
-        await a.Gateway.TransmitAsync(a.Entries, CancellationToken.None);
-        Assert.All(a.Entries, e => Assert.Equal(AccountingStatus.Rejected, e.Status));
-        Assert.Equal(2, handler.Calls);   // un solo intento por asiento
-        Assert.Contains("cuenta invalida", a.Entries[0].Response);
-    }
 
-    [Theory]
-    [InlineData(HttpStatusCode.RequestTimeout)]
-    [InlineData(HttpStatusCode.TooManyRequests)]
-    [InlineData(HttpStatusCode.ServiceUnavailable)]
-    public async Task Transmit_TransientStatus_StaysRetryable(HttpStatusCode code)
-    {
-        var a = await ArrangeAsync(FakeAccountingHandler.Always(code));
-        await a.Gateway.TransmitAsync(a.Entries, CancellationToken.None);
-        Assert.All(a.Entries, e => Assert.Equal(AccountingStatus.Error, e.Status));
+        var result = await a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None);
+
+        Assert.Equal(AccountingStatus.Rejected, result.Batch.Status);
+        Assert.Equal(400, result.Batch.HttpStatusCode);
+        Assert.Contains("Asiento inválido", result.Batch.ErrorMessage);
+        Assert.Contains("La cuenta 80 no permite movimientos", result.Batch.ErrorMessage);
+        Assert.Contains("Asiento inválido", result.Batch.ResponsePayloadJson);
     }
 
     [Fact]
-    public async Task Transmit_StopsAfterMaxAttempts()
+    public async Task RetryEndpoint_IgnoresRejectedBatches()
     {
-        var handler = FakeAccountingHandler.Always(HttpStatusCode.ServiceUnavailable);
-        var a = await ArrangeAsync(handler, maxAttempts: "2");
-        for (var i = 0; i < 3; i++) await a.Gateway.TransmitAsync(a.Entries, CancellationToken.None);
-        Assert.Equal(4, handler.Calls);   // 2 asientos x 2 intentos
-        Assert.All(a.Entries, e => Assert.Equal(2, e.Attempts));
-    }
-
-    [Fact]
-    public async Task Transmit_WithoutServiceUrl_DoesNotCallHttp()
-    {
-        var handler = FakeAccountingHandler.Always(HttpStatusCode.OK);
-        var a = await ArrangeAsync(handler, configured: false);
-        Assert.Equal(0, await a.Gateway.TransmitAsync(a.Entries, CancellationToken.None));
-        Assert.Equal(0, handler.Calls);
-        Assert.All(a.Entries, e => Assert.Equal(AccountingStatus.Pending, e.Status));
-    }
-
-    [Fact]
-    public async Task Transmit_SkipsEntriesAlreadySent()
-    {
-        var handler = FakeAccountingHandler.Always(HttpStatusCode.OK);
+        var errorJson = """{"mensaje":"Rechazado","errores":["Cuenta inválida"]}""";
+        var handler = FakeAccountingHandler.Always(HttpStatusCode.BadRequest, errorJson);
         var a = await ArrangeAsync(handler);
-        await a.Gateway.TransmitAsync(a.Entries, CancellationToken.None);
-        Assert.Equal(0, await a.Gateway.TransmitAsync(a.Entries, CancellationToken.None));
-        Assert.Equal(2, handler.Calls);
+        await a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None);
+
+        var controller = new AccountingController(a.Db, a.Gateway);
+        var res = Assert.IsType<OkObjectResult>(await controller.Retry(CancellationToken.None));
+        Assert.NotNull(res.Value);
+        Assert.Equal(1, handler.Calls); // El lote rechazado no se reintentó en lote masivo
     }
 
     [Fact]
-    public async Task RetryEndpoint_IgnoresRejectedEntries()
+    public async Task FetchRemoteCatalog_AndVerifyEntry_CallSwaggerGetEndpoints()
     {
-        var handler = FakeAccountingHandler.Always(HttpStatusCode.OK);
+        var handler = new FakeAccountingHandler((req, _) =>
+        {
+            var path = req.RequestUri!.PathAndQuery;
+            var body = path switch
+            {
+                "/api/v1/public/sistemas-auxiliares" => """[{"id":7,"nombre":"Compras"}]""",
+                "/api/v1/public/cuentas-contables" => """[{"id":80,"descripcion":"Compra de Mercancias","tipoCuenta":"Costos","origen":"DB","balance":1000}]""",
+                "/api/v1/public/entradas-contables?numeroAsiento=77" => """[{"id":101,"numeroAsiento":77,"descripcion":"OC-3001","sistemaAuxiliarId":7,"sistemaAuxiliarNombre":"Compras","cuentaContableId":80,"cuentaContableDescripcion":"Compra de Mercancias","tipoMovimiento":"DB","fechaAsiento":"2026-12-08","monto":150.5,"estado":true,"balanceCuenta":1150.5}]""",
+                _ => "[]"
+            };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        });
         var a = await ArrangeAsync(handler);
-        a.Entries[0].Status = AccountingStatus.Rejected;
-        await a.Db.SaveChangesAsync();
 
-        var result = Assert.IsType<OkObjectResult>(await new AccountingController(a.Db, a.Gateway).Retry(CancellationToken.None));
-        Assert.NotNull(result.Value);
-        Assert.Equal(1, handler.Calls);   // solo el asiento pendiente se envió
-        Assert.Equal(AccountingStatus.Rejected, a.Entries[0].Status);
-        Assert.Equal(AccountingStatus.Sent, a.Entries[1].Status);
+        var catalog = await a.Gateway.FetchRemoteCatalogAsync(CancellationToken.None);
+        Assert.True(catalog.Connected);
+        Assert.Single(catalog.AuxiliarySystems);
+        Assert.Equal(7, catalog.AuxiliarySystems[0].Id);
+        Assert.Single(catalog.Accounts);
+        Assert.Equal(80, catalog.Accounts[0].Id);
+
+        var verify = await a.Gateway.VerifyRemoteEntryAsync(77, CancellationToken.None);
+        Assert.True(verify.Connected);
+        Assert.Equal(77, verify.NumeroAsiento);
+        Assert.Single(verify.Entries);
+        Assert.Equal("Compras", verify.Entries[0].SistemaAuxiliarNombre);
     }
 
     [Fact]

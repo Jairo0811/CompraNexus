@@ -8,11 +8,19 @@ import type { CatalogRecord, Lookup } from '../types';
 
 type FormValue = string | number;
 type FormState = Record<string, FormValue>;
+
+const LOOKUP_TYPES = new Set(['units', 'departments', 'inventory-types']);
+
 const display = (row: CatalogRecord, field: string, lookup: Record<string, Lookup[]>) => {
   if (field === 'unitMeasureId') return lookup.units?.find(x => x.id === Number(row[field]))?.description ?? String(row[field] ?? '');
   if (field === 'departmentId') return lookup.departments?.find(x => x.id === Number(row[field]))?.name ?? String(row[field] ?? '');
+  if (field === 'inventoryTypeId') {
+    const found = lookup['inventory-types']?.find(x => x.id === Number(row[field]));
+    return found ? `${found.name} (Cta ${found.debitAccountId})` : String(row[field] ?? '');
+  }
   return String(row[field] ?? '');
 };
+
 export function CatalogPage({ catalogs }: { catalogs: Record<string, CatalogConfig> }) {
   const { kind = 'departments' } = useParams();
   const config = catalogs[kind];
@@ -26,25 +34,31 @@ export function CatalogPage({ catalogs }: { catalogs: Record<string, CatalogConf
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
+
   const load = useCallback(async () => {
     if (!config) return;
     try { setRows(await api<CatalogRecord[]>('/' + kind)); setError(''); }
     catch (e) { setError(errorMessage(e)); }
     finally { setLoading(false); }
   }, [kind, config]);
+
   useEffect(() => { void load(); }, [load]);
+
   useEffect(() => {
     if (!config) return;
-    const needs = config.fields.filter(f => f.type === 'departments' || f.type === 'units').map(f => f.type);
+    const needs = config.fields.filter(f => LOOKUP_TYPES.has(f.type)).map(f => f.type);
+    if (needs.length === 0) return;
     Promise.all([...new Set(needs)].map(async type => [type, await api<Lookup[]>('/' + type)] as const))
       .then(result => setLookups(Object.fromEntries(result)))
       .catch(e => setError(errorMessage(e)));
   }, [kind, config]);
+
   const filtered = useMemo(() => rows.filter(row => !search || config?.fields.some(f =>
     display(row, f.key, lookups).toLowerCase().includes(search.toLowerCase()))
     || String(row.id).includes(search)), [rows, search, config, lookups]);
+
   if (!config) return <div className="alert error">Módulo no encontrado.</div>;
-  // Solo se ofrecen registros activos; se conserva el valor ya guardado al editar.
+
   const options = (type: string, current: FormValue | undefined) =>
     (lookups[type] ?? []).filter(x => x.status !== 'Inactivo' || x.id === Number(current));
   const rowLabel = (row: CatalogRecord) => String(row[config.fields[0].key] ?? row.id);
@@ -53,6 +67,7 @@ export function CatalogPage({ catalogs }: { catalogs: Record<string, CatalogConf
     setEditing(row.id); setForm(Object.fromEntries(config.fields.map(f => [f.key, row[f.key] ?? '']))); setError(''); setModalError(''); setNotice('');
   };
   const closeForm = () => { if (!busy) { setForm(null); setModalError(''); } };
+
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!form || busy) return;
@@ -67,12 +82,14 @@ export function CatalogPage({ catalogs }: { catalogs: Record<string, CatalogConf
     } catch (err) { setModalError(errorMessage(err)); }
     finally { setBusy(false); }
   }
+
   async function deactivate(row: CatalogRecord) {
     if (!confirm('¿Desactivar este registro? Se conservará el historial relacionado.')) return;
     setError(''); setNotice('');
     try { await api('/' + kind + '/' + row.id, { method: 'DELETE' }); setNotice('Registro desactivado.'); await load(); }
     catch (e) { setError(errorMessage(e)); }
   }
+
   return <>
     {notice && <div className="alert success" role="status">{notice}</div>}
     {error && <div className="alert error" role="alert">{error}</div>}
@@ -96,9 +113,16 @@ export function CatalogPage({ catalogs }: { catalogs: Record<string, CatalogConf
       <form onSubmit={e => void submit(e)} className="form-grid">
         {config.fields.map(field => <label className="field" key={field.key}><span>{field.label}{field.required ? ' *' : ''}</span>
           {field.type === 'status' ? <select required value={form[field.key] ?? 'Activo'} onChange={e => setForm(v => v && ({ ...v, [field.key]: e.target.value }))}><option>Activo</option><option>Inactivo</option></select>
-          : field.type === 'units' || field.type === 'departments' ?
+          : LOOKUP_TYPES.has(field.type) ?
           <select required value={form[field.key] ?? ''} onChange={e => setForm(v => v && ({ ...v, [field.key]: Number(e.target.value) }))}>
-            <option value="">Seleccionar...</option>{options(field.type, form[field.key]).map(x => <option key={x.id} value={x.id}>{x.description ?? x.name}{x.status === 'Inactivo' ? ' (inactivo)' : ''}</option>)}
+            <option value="">Seleccionar...</option>{options(field.type, form[field.key]).map(x => (
+              <option key={x.id} value={x.id}>
+                {field.type === 'inventory-types'
+                  ? `${x.name} (Cta DB ${x.debitAccountId})`
+                  : (x.description ?? x.name)}
+                {x.status === 'Inactivo' ? ' (inactivo)' : ''}
+              </option>
+            ))}
           </select> : <input required={field.required} type={field.type === 'number' ? 'number' : 'text'}
             min={field.type === 'number' ? 0 : undefined}
             value={form[field.key] ?? ''} onChange={e => setForm(v => v && ({ ...v, [field.key]: field.type === 'number' ? Number(e.target.value) : e.target.value }))}/>}

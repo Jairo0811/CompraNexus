@@ -1,7 +1,8 @@
+using CompraNexus.Api.Contracts;
 using CompraNexus.Api.Data;
-using Microsoft.AspNetCore.Authorization;
 using CompraNexus.Api.Domain;
 using CompraNexus.Api.Services;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -12,28 +13,66 @@ namespace CompraNexus.Api.Controllers;
 public sealed class AccountingController(CompraNexusDbContext db, IAccountingGateway gateway) : ControllerBase
 {
     [HttpGet]
-    public async Task<IActionResult> List() => Ok(new
+    public async Task<IActionResult> List(CancellationToken ct)
     {
-        configured = gateway.Configured,
-        entries = await db.AccountingEntries.AsNoTracking().OrderByDescending(a => a.Id)
-            .Select(a => new
-            {
-                a.Id, a.JournalId, a.PurchaseOrderId, a.Description, a.InventoryTypeId,
-                a.Account, a.Movement, a.EntryDate, a.Amount, a.Status, a.Attempts
-            }).ToListAsync()
-    });
+        var batches = await db.AccountingBatches.AsNoTracking()
+            .Include(b => b.Entries)
+            .Include(b => b.PurchaseOrder).ThenInclude(o => o.Supplier)
+            .OrderByDescending(b => b.Id)
+            .ToListAsync(ct);
+
+        return Ok(new
+        {
+            configured = gateway.Configured,
+            config = gateway.GetConfigStatus(),
+            batches = batches.Select(AccountingGateway.ToBatchView).ToList(),
+        });
+    }
+
+    [HttpGet("config")]
+    public ActionResult<AccountingConfigStatusView> Config() => Ok(gateway.GetConfigStatus());
+
+    [Authorize(Roles = "Administrador,Contabilidad")]
+    [HttpGet("remote-catalog")]
+    public async Task<ActionResult<RemoteCatalogView>> RemoteCatalog(CancellationToken ct) =>
+        Ok(await gateway.FetchRemoteCatalogAsync(ct));
+
+    [Authorize(Roles = "Administrador,Contabilidad")]
+    [HttpGet("verify/{numeroAsiento:int}")]
+    public async Task<ActionResult<RemoteVerificationView>> Verify(int numeroAsiento, CancellationToken ct)
+    {
+        if (numeroAsiento <= 0) return BadRequest(new { message = "El número de asiento debe ser mayor que cero." });
+        return Ok(await gateway.VerifyRemoteEntryAsync(numeroAsiento, ct));
+    }
+
+    [Authorize(Roles = "Administrador,Contabilidad")]
+    [HttpPost("batches/{id:int}/retry")]
+    public async Task<ActionResult<AccountingSendResult>> RetryBatch(int id, CancellationToken ct)
+    {
+        if (!gateway.Configured)
+            return BadRequest(new { message = "Configure Accounting:BaseUrl y Accounting:ApiKey primero." });
+        try
+        {
+            return Ok(await gateway.RetryBatchAsync(id, ct));
+        }
+        catch (KeyNotFoundException)
+        {
+            return NotFound();
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
 
     [Authorize(Roles = "Administrador,Contabilidad")]
     [HttpPost("retry")]
     public async Task<IActionResult> Retry(CancellationToken ct)
     {
-        if (!gateway.Configured) return BadRequest(new { message = "Configure Accounting:ServiceUrl primero." });
-        // Solo Pendiente/Error; los Rechazado (4xx) requieren revisión manual y no se reenvían.
-        var entries = await db.AccountingEntries
-            .Where(a => a.Status == AccountingStatus.Pending || a.Status == AccountingStatus.Error).ToListAsync(ct);
-        var sent = await gateway.TransmitAsync(entries, ct);
-        var rejected = await db.AccountingEntries.CountAsync(a => a.Status == AccountingStatus.Rejected, ct);
-        return Ok(new { sent, remaining = entries.Count(a => a.Status != AccountingStatus.Sent), rejected });
+        if (!gateway.Configured)
+            return BadRequest(new { message = "Configure Accounting:BaseUrl y Accounting:ApiKey primero." });
+        var (sent, remaining, rejected) = await gateway.RetryPendingAsync(ct);
+        return Ok(new { sent, remaining, rejected });
     }
 }
 
@@ -42,11 +81,13 @@ public sealed class AccountingController(CompraNexusDbContext db, IAccountingGat
 public sealed class DashboardController(CompraNexusDbContext db) : ControllerBase
 {
     [HttpGet]
-    public async Task<IActionResult> Get() => Ok(new
-    {
-        departments = await db.Departments.CountAsync(x => x.Status == "Activo"),
-        articles = await db.Articles.CountAsync(x => x.Status == "Activo"),
-        suppliers = await db.Suppliers.CountAsync(x => x.Status == "Activo"),
-        orders = await db.PurchaseOrders.CountAsync(),
-    });
+    public async Task<ActionResult<DashboardCounts>> Get(CancellationToken ct) => Ok(new DashboardCounts(
+        Departments: await db.Departments.CountAsync(x => x.Status == "Activo", ct),
+        Articles: await db.Articles.CountAsync(x => x.Status == "Activo", ct),
+        Suppliers: await db.Suppliers.CountAsync(x => x.Status == "Activo", ct),
+        Orders: await db.PurchaseOrders.CountAsync(ct),
+        ReceivedOrders: await db.PurchaseOrders.CountAsync(x => x.Status == OrderRules.Received, ct),
+        AccountedOrders: await db.PurchaseOrders.CountAsync(x => x.Status == OrderRules.Accounted, ct),
+        PendingAccountingBatches: await db.AccountingBatches.CountAsync(
+            x => x.Status == AccountingStatus.Pending || x.Status == AccountingStatus.Error, ct)));
 }
