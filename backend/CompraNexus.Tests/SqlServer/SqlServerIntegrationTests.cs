@@ -47,12 +47,46 @@ public class SqlServerIntegrationTests : SqlServerTestBase
         var res = await Gateway(db).SendOrderAsync(order.Id, CancellationToken.None);
         Assert.Equal(AccountingStatus.Pending, res.Batch.Status);
 
-        db.AccountingBatches.Add(new AccountingBatch
+        // Contexto nuevo: el DbContext original ya rastrea la relación uno-a-uno
+        // y arrojaría una excepción de EF Core antes de alcanzar el índice SQL.
+        await using var duplicateContext = NewDb();
+        duplicateContext.AccountingBatches.Add(new AccountingBatch
         {
             PurchaseOrderId = order.Id, Description = "duplicado", EntryDate = order.OrderDate,
             TotalDebit = 150.50m, TotalCredit = 150.50m, Status = AccountingStatus.Pending
         });
-        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        var error = await Assert.ThrowsAsync<DbUpdateException>(() => duplicateContext.SaveChangesAsync());
+        Assert.Equal(2601, Assert.IsType<Microsoft.Data.SqlClient.SqlException>(error.InnerException).Number);
+    }
+
+    [SqlServerFact]
+    public async Task SchemaPatch_RejectsLegacyAccountingTableBeforeWritingAnyChanges()
+    {
+        // Esta base es temporal y exclusiva del test. Nunca se usa la base real.
+        await using var db = NewDb();
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE dbo.AccountingEntries");
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE dbo.AccountingEntries (
+                Id int IDENTITY(1,1) NOT NULL PRIMARY KEY,
+                PurchaseOrderId int NOT NULL,
+                Status nvarchar(20) NOT NULL,
+                Amount decimal(18,2) NOT NULL
+            );
+            INSERT INTO dbo.AccountingEntries (PurchaseOrderId, Status, Amount)
+            VALUES (123, N'Pendiente', 475.25);
+            """);
+
+        // La revisión previa debe detenerse antes de ejecutar lotes aditivos.
+        var exception = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(
+            () => SchemaPatches.ApplyAsync(db, NullLogger.Instance));
+        Assert.Equal(SchemaPatches.LegacySchemaErrorNumber, exception.Number);
+        var remaining = await db.Database.SqlQueryRaw<decimal>(
+            "SELECT SUM(Amount) AS [Value] FROM dbo.AccountingEntries").SingleAsync();
+        Assert.Equal(475.25m, remaining);
+        var legacyColumns = await db.Database.SqlQueryRaw<int>(
+            "SELECT CASE WHEN COL_LENGTH(N'dbo.AccountingEntries', N'AccountingBatchId') IS NULL THEN 1 ELSE 0 END AS [Value]")
+            .SingleAsync();
+        Assert.Equal(1, legacyColumns);
     }
 
     [SqlServerFact]

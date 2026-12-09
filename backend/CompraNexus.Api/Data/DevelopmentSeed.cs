@@ -36,9 +36,9 @@ public static class DevelopmentSeed
         var pack = new UnitMeasure { Description = "Paquete" };
         var ream = new UnitMeasure { Description = "Resma" };
 
-        var techSup = new Supplier { TaxId = "101543219", CommercialName = "TechSolutions Dominicana SRL" };
-        var indSup = new Supplier { TaxId = "130987654", CommercialName = "Suministros Industriales del Caribe" };
-        var offSup = new Supplier { TaxId = "101876543", CommercialName = "Papelería Empresarial RD" };
+        var techSup = new Supplier { TaxId = "101543213", CommercialName = "TechSolutions Dominicana SRL" };
+        var indSup = new Supplier { TaxId = "130987653", CommercialName = "Suministros Industriales del Caribe" };
+        var offSup = new Supplier { TaxId = "101876549", CommercialName = "Papelería Empresarial RD" };
 
         db.AddRange(tech, ops, admin, maint, unit, box, pack, ream, techSup, indSup, offSup);
         await db.SaveChangesAsync();
