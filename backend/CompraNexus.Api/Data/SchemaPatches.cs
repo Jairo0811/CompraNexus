@@ -4,11 +4,15 @@ namespace CompraNexus.Api.Data;
 
 /// <summary>
 /// Ajustes aditivos e idempotentes para bases creadas con EnsureCreated (sin historial de migraciones).
-/// Permite actualizar volúmenes Docker existentes de CompraNexus al modelo de integración contable real sin borrar datos.
+/// Cada sentencia DDL/DML que depende de tablas o columnas recién agregadas se ejecuta en un lote SQL
+/// separado (equivalente a GO en SQL Server) para evitar errores de compilación de lote.
 /// </summary>
 public static class SchemaPatches
 {
-    public const string AppUsersSql = """
+    public static readonly string[] Batches =
+    [
+        // 1. Tabla AppUsers
+        """
         IF OBJECT_ID(N'dbo.AppUsers', N'U') IS NULL
         BEGIN
             CREATE TABLE dbo.AppUsers (
@@ -23,14 +27,19 @@ public static class SchemaPatches
                 SecurityStamp nvarchar(64) NOT NULL
             );
         END;
+        """,
+
+        // 2. Índice único de AppUsers
+        """
         IF OBJECT_ID(N'dbo.AppUsers', N'U') IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM sys.indexes
                            WHERE name = N'IX_AppUsers_NormalizedEmail'
                              AND object_id = OBJECT_ID(N'dbo.AppUsers'))
             CREATE UNIQUE INDEX IX_AppUsers_NormalizedEmail ON dbo.AppUsers(NormalizedEmail);
-        """;
+        """,
 
-    public const string InventoryTypesAndArticlesSql = """
+        // 3. Tabla InventoryTypes
+        """
         IF OBJECT_ID(N'dbo.InventoryTypes', N'U') IS NULL
         BEGIN
             CREATE TABLE dbo.InventoryTypes (
@@ -42,8 +51,12 @@ public static class SchemaPatches
             );
             CREATE UNIQUE INDEX IX_InventoryTypes_Name ON dbo.InventoryTypes(Name);
         END;
+        """,
 
-        IF NOT EXISTS (SELECT 1 FROM dbo.InventoryTypes)
+        // 4. Semilla base de InventoryTypes (requiere que exista antes de la FK en Articles)
+        """
+        IF OBJECT_ID(N'dbo.InventoryTypes', N'U') IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM dbo.InventoryTypes)
         BEGIN
             INSERT INTO dbo.InventoryTypes (Name, DebitAccountId, DebitAccountLabel, Status)
             VALUES
@@ -51,17 +64,34 @@ public static class SchemaPatches
                 (N'Inventario Operativo y Equipos', 6, N'6 - Inventario', N'Activo'),
                 (N'Suministros y Gastos de Oficina', 50, N'50 - Gastos Generales', N'Activo');
         END;
+        """,
 
+        // 5. Columna InventoryTypeId en Articles
+        """
         IF OBJECT_ID(N'dbo.Articles', N'U') IS NOT NULL
            AND COL_LENGTH(N'dbo.Articles', N'InventoryTypeId') IS NULL
         BEGIN
-            ALTER TABLE dbo.Articles ADD InventoryTypeId int NOT NULL CONSTRAINT DF_Articles_InventoryTypeId DEFAULT (1);
-            ALTER TABLE dbo.Articles WITH CHECK ADD CONSTRAINT FK_Articles_InventoryTypes_InventoryTypeId
+            ALTER TABLE dbo.Articles
+                ADD InventoryTypeId int NOT NULL CONSTRAINT DF_Articles_InventoryTypeId DEFAULT (1);
+        END;
+        """,
+
+        // 6. FK Articles -> InventoryTypes (lote separado después de agregar la columna)
+        """
+        IF OBJECT_ID(N'dbo.Articles', N'U') IS NOT NULL
+           AND OBJECT_ID(N'dbo.InventoryTypes', N'U') IS NOT NULL
+           AND COL_LENGTH(N'dbo.Articles', N'InventoryTypeId') IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM sys.foreign_keys
+                           WHERE name = N'FK_Articles_InventoryTypes_InventoryTypeId')
+        BEGIN
+            ALTER TABLE dbo.Articles WITH CHECK
+                ADD CONSTRAINT FK_Articles_InventoryTypes_InventoryTypeId
                 FOREIGN KEY (InventoryTypeId) REFERENCES dbo.InventoryTypes(Id);
         END;
-        """;
+        """,
 
-    public const string PurchaseOrdersLifecycleSql = """
+        // 7. Columnas de trazabilidad de ciclo de vida en PurchaseOrders
+        """
         IF OBJECT_ID(N'dbo.PurchaseOrders', N'U') IS NOT NULL
         BEGIN
             IF COL_LENGTH(N'dbo.PurchaseOrders', N'CreatedAtUtc') IS NULL
@@ -74,14 +104,22 @@ public static class SchemaPatches
                 ALTER TABLE dbo.PurchaseOrders ADD AccountedAtUtc datetimeoffset(7) NULL;
             IF COL_LENGTH(N'dbo.PurchaseOrders', N'CancelledAtUtc') IS NULL
                 ALTER TABLE dbo.PurchaseOrders ADD CancelledAtUtc datetimeoffset(7) NULL;
+        END;
+        """,
 
+        // 8. Migración de estado heredado Confirmada -> Aprobada (lote separado tras agregar columnas)
+        """
+        IF OBJECT_ID(N'dbo.PurchaseOrders', N'U') IS NOT NULL
+           AND COL_LENGTH(N'dbo.PurchaseOrders', N'ApprovedAtUtc') IS NOT NULL
+        BEGIN
             UPDATE dbo.PurchaseOrders
             SET Status = N'Aprobada', ApprovedAtUtc = COALESCE(ApprovedAtUtc, CreatedAtUtc)
             WHERE Status = N'Confirmada';
         END;
-        """;
+        """,
 
-    public const string AccountingBatchesAndEntriesSql = """
+        // 9. Tabla AccountingBatches (auditoría de lotes enviados al WS Contabilidad)
+        """
         IF OBJECT_ID(N'dbo.AccountingBatches', N'U') IS NULL
         BEGIN
             CREATE TABLE dbo.AccountingBatches (
@@ -109,55 +147,66 @@ public static class SchemaPatches
             CREATE UNIQUE INDEX IX_AccountingBatches_BatchGuid ON dbo.AccountingBatches(BatchGuid);
             CREATE UNIQUE INDEX IX_AccountingBatches_PurchaseOrderId ON dbo.AccountingBatches(PurchaseOrderId);
         END;
+        """,
 
+        // 10. Migración de AccountingEntries del esquema provisional al esquema por lote
+        """
         IF OBJECT_ID(N'dbo.AccountingEntries', N'U') IS NOT NULL
            AND COL_LENGTH(N'dbo.AccountingEntries', N'AccountingBatchId') IS NULL
         BEGIN
-            -- Migra esquema provisional (sin lotes) al esquema auditable por lote.
-            -- Si la tabla provisional no tiene asientos enviados externamente, se reemplaza limpiamente.
             IF NOT EXISTS (SELECT 1 FROM dbo.AccountingEntries WHERE Status = N'Enviado')
             BEGIN
                 DROP TABLE dbo.AccountingEntries;
-                CREATE TABLE dbo.AccountingEntries (
-                    Id int IDENTITY(1,1) NOT NULL CONSTRAINT PK_AccountingEntries PRIMARY KEY,
-                    JournalId uniqueidentifier NOT NULL,
-                    AccountingBatchId int NOT NULL,
-                    PurchaseOrderId int NOT NULL,
-                    Description nvarchar(200) NOT NULL,
-                    InventoryTypeId int NOT NULL,
-                    InventoryTypeName nvarchar(120) NOT NULL,
-                    AccountId int NOT NULL,
-                    AccountLabel nvarchar(160) NOT NULL,
-                    Movement nvarchar(2) NOT NULL,
-                    EntryDate date NOT NULL,
-                    Amount decimal(18,2) NOT NULL,
-                    Status nvarchar(20) NOT NULL,
-                    ExternalLineId int NULL,
-                    PostBalance decimal(18,2) NULL,
-                    CONSTRAINT FK_AccountingEntries_AccountingBatches_AccountingBatchId
-                        FOREIGN KEY (AccountingBatchId) REFERENCES dbo.AccountingBatches(Id) ON DELETE CASCADE,
-                    CONSTRAINT FK_AccountingEntries_PurchaseOrders_PurchaseOrderId
-                        FOREIGN KEY (PurchaseOrderId) REFERENCES dbo.PurchaseOrders(Id)
-                );
-                CREATE UNIQUE INDEX IX_AccountingEntries_JournalId ON dbo.AccountingEntries(JournalId);
-                CREATE UNIQUE INDEX IX_AccountingEntries_AccountingBatchId_Movement_AccountId_InventoryTypeId
-                    ON dbo.AccountingEntries(AccountingBatchId, Movement, AccountId, InventoryTypeId);
             END;
         END;
-        """;
+        """,
+
+        // 11. Creación de AccountingEntries si no existe (o tras limpiar esquema provisional)
+        """
+        IF OBJECT_ID(N'dbo.AccountingEntries', N'U') IS NULL
+           AND OBJECT_ID(N'dbo.AccountingBatches', N'U') IS NOT NULL
+        BEGIN
+            CREATE TABLE dbo.AccountingEntries (
+                Id int IDENTITY(1,1) NOT NULL CONSTRAINT PK_AccountingEntries PRIMARY KEY,
+                JournalId uniqueidentifier NOT NULL,
+                AccountingBatchId int NOT NULL,
+                PurchaseOrderId int NOT NULL,
+                Description nvarchar(200) NOT NULL,
+                InventoryTypeId int NOT NULL,
+                InventoryTypeName nvarchar(120) NOT NULL,
+                AccountId int NOT NULL,
+                AccountLabel nvarchar(160) NOT NULL,
+                Movement nvarchar(2) NOT NULL,
+                EntryDate date NOT NULL,
+                Amount decimal(18,2) NOT NULL,
+                Status nvarchar(20) NOT NULL,
+                ExternalLineId int NULL,
+                PostBalance decimal(18,2) NULL,
+                CONSTRAINT FK_AccountingEntries_AccountingBatches_AccountingBatchId
+                    FOREIGN KEY (AccountingBatchId) REFERENCES dbo.AccountingBatches(Id) ON DELETE CASCADE,
+                CONSTRAINT FK_AccountingEntries_PurchaseOrders_PurchaseOrderId
+                    FOREIGN KEY (PurchaseOrderId) REFERENCES dbo.PurchaseOrders(Id)
+            );
+            CREATE UNIQUE INDEX IX_AccountingEntries_JournalId ON dbo.AccountingEntries(JournalId);
+            CREATE UNIQUE INDEX IX_AccountingEntries_AccountingBatchId_Movement_AccountId_InventoryTypeId
+                ON dbo.AccountingEntries(AccountingBatchId, Movement, AccountId, InventoryTypeId);
+        END;
+        """
+    ];
 
     public static async Task ApplyAsync(CompraNexusDbContext db, ILogger logger)
     {
-        await db.Database.ExecuteSqlRawAsync(AppUsersSql);
-        try
+        for (var i = 0; i < Batches.Length; i++)
         {
-            await db.Database.ExecuteSqlRawAsync(InventoryTypesAndArticlesSql);
-            await db.Database.ExecuteSqlRawAsync(PurchaseOrdersLifecycleSql);
-            await db.Database.ExecuteSqlRawAsync(AccountingBatchesAndEntriesSql);
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Advertencia al aplicar parches de esquema de integración contable.");
+            try
+            {
+                await db.Database.ExecuteSqlRawAsync(Batches[i]);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Error aplicando SchemaPatch lote #{Batch}.", i + 1);
+                throw;
+            }
         }
     }
 }
