@@ -36,3 +36,23 @@ Todas las peticiones al WS público de Contabilidad utilizan el header `X-Api-Ke
 - Se persisten `RequestPayloadJson`, `ResponsePayloadJson`, `HttpStatusCode`, `ExternalEntryNumber` (`numeroAsiento`), `ExternalLineId`, `PostBalance`, `Attempts` y `SentAtUtc`.
 - Al recibir HTTP **`201 Created`**, la orden pasa a **`Contabilizada`** y queda protegida contra reenvíos duplicados.
 - Errores transitorios (`5xx`, `408`, `429`, timeout/red) pasan a `Error` y pueden reintentarse; errores `400`/`401` pasan a `Rechazado` mostrando `mensaje` y `errores[]` devueltos por el WS.
+
+
+## Advertencia de migración desde el segundo parcial
+
+La integración para el examen final reemplaza las entradas contables provisionales por lotes
+(`AccountingBatches`). **No ejecutar esta rama contra la base de datos del segundo parcial
+sin respaldarla y migrarla de forma verificable.**
+
+En una base existente, si `dbo.AccountingEntries` usa el esquema heredado (sin
+`AccountingBatchId`), `SchemaPatches.ApplyAsync` detiene el inicio de la aplicación
+**antes de modificar tablas o datos**, con el error SQL `51042`. Esto es intencional:
+no se elimina la tabla ni sus asientos, sin importar si están pendientes o enviados.
+
+La conversión de esos asientos hacia `AccountingBatches` **aún está pendiente**.
+Debe implementarse y probarse en una **copia aislada** de una base heredada,
+con verificación de totales, claves y estados antes/después; no se debe limpiar
+el volumen `sqlserver_data` ni usar `docker compose down -v`.
+
+Los identificadores fiscales del seed son sintéticos y solo tienen dígitos de
+control matemáticamente correctos; **no certifican inscripción ante DGII**.

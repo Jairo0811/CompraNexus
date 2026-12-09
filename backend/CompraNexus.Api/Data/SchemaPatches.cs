@@ -149,19 +149,9 @@ public static class SchemaPatches
         END;
         """,
 
-        // 10. Migración de AccountingEntries del esquema provisional al esquema por lote
-        """
-        IF OBJECT_ID(N'dbo.AccountingEntries', N'U') IS NOT NULL
-           AND COL_LENGTH(N'dbo.AccountingEntries', N'AccountingBatchId') IS NULL
-        BEGIN
-            IF NOT EXISTS (SELECT 1 FROM dbo.AccountingEntries WHERE Status = N'Enviado')
-            BEGIN
-                DROP TABLE dbo.AccountingEntries;
-            END;
-        END;
-        """,
-
-        // 11. Creación de AccountingEntries si no existe (o tras limpiar esquema provisional)
+        // 10. Crear AccountingEntries solo para instalaciones nuevas; nunca borrar esquema heredado.
+        // El preflight en ApplyAsync bloquea una actualización incompatible antes de escribir DDL.
+        // Creación de AccountingEntries si no existe (base nueva)
         """
         IF OBJECT_ID(N'dbo.AccountingEntries', N'U') IS NULL
            AND OBJECT_ID(N'dbo.AccountingBatches', N'U') IS NOT NULL
@@ -194,8 +184,20 @@ public static class SchemaPatches
         """
     ];
 
+    // Bloquea la actualización de instalaciones antiguas antes de ALTER/UPDATE/CREATE.
+    // Evita perder asientos: convertir los datos requiere una migración probada y reversible.
+    public const int LegacySchemaErrorNumber = 51042;
+
+    public const string LegacySchemaPreflightSql = """
+        IF OBJECT_ID(N'dbo.AccountingEntries', N'U') IS NOT NULL
+           AND COL_LENGTH(N'dbo.AccountingEntries', N'AccountingBatchId') IS NULL
+            THROW 51042, N'Esquema contable heredado detectado. No se han migrado ni borrado asientos. Realice respaldo y conversion validada antes de iniciar esta version.', 1;
+        """;
+
     public static async Task ApplyAsync(CompraNexusDbContext db, ILogger logger)
     {
+        // Importante: se ejecuta ANTES de los lotes de DDL/DML.
+        await db.Database.ExecuteSqlRawAsync(LegacySchemaPreflightSql);
         for (var i = 0; i < Batches.Length; i++)
         {
             try
