@@ -1,0 +1,558 @@
+{
+  "openapi": "3.0.4",
+  "info": {
+    "title": "WS público de Contabilidad",
+    "description": "Servicio para que los sistemas auxiliares (Nómina, Facturación, Inventario, etc.) registren asientos\r\nen el sistema de Contabilidad.\r\n\r\n**Autenticación:** todas las rutas requieren el header `X-Api-Key` con la clave del servicio.\r\nPulse **Authorize** y escriba la clave para probarlas aquí.\r\n\r\n**Partida doble:** cada asiento se envía completo a `POST /api/v1/public/entradas-contables/lote`,\r\ncon al menos un débito y un crédito, y la suma de los débitos debe ser igual a la de los créditos.\r\n\r\n**Pasos:** 1) consulte los sistemas auxiliares y las cuentas; 2) envíe el asiento; 3) consulte sus\r\nentradas con el `numeroAsiento` que devuelve la respuesta.\r\n\r\n**Errores:** todos tienen el formato `{ \"mensaje\": \"...\", \"errores\": [\"...\"] }`.",
+    "version": "v1"
+  },
+  "paths": {
+    "/api/v1/public/entradas-contables/lote": {
+      "post": {
+        "tags": [
+          "WS público (sistemas auxiliares)"
+        ],
+        "summary": "Registrar un asiento contable (partida doble) con todos sus movimientos.",
+        "description": "Envíe el asiento completo: el sistema auxiliar que lo origina, una descripción, la fecha (opcional) y la lista\nde movimientos. Cada movimiento es un débito (`DB`) o un crédito (`CR`) sobre una cuenta.\n            \n**Reglas**\n- Entre 2 y 100 movimientos, con al menos un débito y un crédito.\n- La suma de los débitos debe ser igual a la suma de los créditos.\n- Cada cuenta debe existir, estar activa y permitir transacciones (consulte `GET /cuentas-contables`).\n- El sistema auxiliar debe existir y estar activo (consulte `GET /sistemas-auxiliares`).\n- Montos mayores que 0 y con 2 decimales como máximo. No se aceptan campos desconocidos.\n            \n**Resultado:** cada movimiento se guarda como una entrada contable con el mismo `numeroAsiento` y se\nactualiza el balance de su cuenta. Si cualquier regla falla no se guarda ningún movimiento.\n            \nEjemplo: pago de nómina de 1,700 pagado desde el banco.\n            \n    {\n      \"sistemaAuxiliarId\": 2,\n      \"descripcion\": \"Pago de nómina diciembre\",\n      \"fechaAsiento\": \"2026-12-07\",\n      \"movimientos\": [\n        { \"cuentaContableId\": 12, \"tipoMovimiento\": \"DB\", \"monto\": 1700 },\n        { \"cuentaContableId\": 4,  \"tipoMovimiento\": \"CR\", \"monto\": 1700 }\n      ]\n    }",
+        "requestBody": {
+          "description": "Asiento con sus movimientos.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoteEntradasPublicasDto"
+              }
+            },
+            "text/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoteEntradasPublicasDto"
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoteEntradasPublicasDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Asiento guardado. Devuelve el número de asiento, los totales y las entradas creadas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoteRegistradoDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "JSON mal formado, campo faltante o inválido, asiento descuadrado, o sistema/cuenta no válidos. Nada se guardó.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorPublicoDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Falta el header X-Api-Key o la clave no es válida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorPublicoDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ClaveApi": [ ]
+          }
+        ]
+      }
+    },
+    "/api/v1/public/entradas-contables": {
+      "get": {
+        "tags": [
+          "WS público (sistemas auxiliares)"
+        ],
+        "summary": "Consultar entradas contables, con filtros opcionales.",
+        "description": "Devuelve las entradas ordenadas de la más reciente a la más antigua. Todos los filtros son opcionales y se\npueden combinar. Ejemplo: `?numeroAsiento=6` devuelve todos los movimientos del asiento 6.",
+        "parameters": [
+          {
+            "name": "sistemaAuxiliarId",
+            "in": "query",
+            "description": "Solo las entradas de este sistema auxiliar.",
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "cuentaId",
+            "in": "query",
+            "description": "Solo las entradas de esta cuenta contable.",
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "desde",
+            "in": "query",
+            "description": "Fecha inicial (AAAA-MM-DD), incluida.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "hasta",
+            "in": "query",
+            "description": "Fecha final (AAAA-MM-DD), incluida.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "numeroAsiento",
+            "in": "query",
+            "description": "Solo las entradas de este asiento.",
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Lista de entradas (vacía si ninguna coincide).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EntradaPublicaDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Falta el header X-Api-Key o la clave no es válida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorPublicoDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ClaveApi": [ ]
+          }
+        ]
+      }
+    },
+    "/api/v1/public/entradas-contables/{id}": {
+      "get": {
+        "tags": [
+          "WS público (sistemas auxiliares)"
+        ],
+        "summary": "Consultar una entrada contable por su Id.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id de la entrada (aparece en la respuesta al registrar el asiento).",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La entrada encontrada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntradaPublicaDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No existe una entrada con ese Id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorPublicoDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Falta el header X-Api-Key o la clave no es válida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorPublicoDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ClaveApi": [ ]
+          }
+        ]
+      }
+    },
+    "/api/v1/public/cuentas-contables": {
+      "get": {
+        "tags": [
+          "WS público (sistemas auxiliares)"
+        ],
+        "summary": "Consultar las cuentas contables donde se pueden registrar movimientos.",
+        "description": "Solo incluye cuentas activas que permiten transacciones. Use su `id` en `cuentaContableId`.\n`origen` indica qué movimiento aumenta el balance de la cuenta: en una cuenta de origen `DB` (Activos, Gastos)\nun débito suma y un crédito resta; en una de origen `CR` (Pasivos, Capital, Ingresos) es al revés.",
+        "responses": {
+          "200": {
+            "description": "Lista de cuentas con su tipo, origen y balance actual.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CuentaPublicaDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Falta el header X-Api-Key o la clave no es válida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorPublicoDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ClaveApi": [ ]
+          }
+        ]
+      }
+    },
+    "/api/v1/public/sistemas-auxiliares": {
+      "get": {
+        "tags": [
+          "WS público (sistemas auxiliares)"
+        ],
+        "summary": "Consultar los sistemas auxiliares que pueden enviar asientos.",
+        "description": "Solo incluye los sistemas activos. Use su `id` en el campo `sistemaAuxiliarId` del asiento\n(ej: 2 = Nómina, 3 = Facturación).",
+        "responses": {
+          "200": {
+            "description": "Lista de sistemas auxiliares.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SistemaPublicoDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Falta el header X-Api-Key o la clave no es válida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorPublicoDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ClaveApi": [ ]
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "CuentaPublicaDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "descripcion": {
+            "type": "string",
+            "nullable": true
+          },
+          "tipoCuenta": {
+            "type": "string",
+            "nullable": true
+          },
+          "origen": {
+            "type": "string",
+            "description": "Movimiento que aumenta el balance de la cuenta: DB o CR.",
+            "nullable": true
+          },
+          "balance": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Cuenta del catálogo que acepta movimientos."
+      },
+      "EntradaPublicaDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Id de la entrada.",
+            "format": "int32"
+          },
+          "numeroAsiento": {
+            "type": "integer",
+            "description": "Número del asiento al que pertenece (agrupa sus débitos y créditos).",
+            "format": "int32"
+          },
+          "descripcion": {
+            "type": "string",
+            "nullable": true
+          },
+          "sistemaAuxiliarId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "sistemaAuxiliarNombre": {
+            "type": "string",
+            "nullable": true
+          },
+          "cuentaContableId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "cuentaContableDescripcion": {
+            "type": "string",
+            "nullable": true
+          },
+          "tipoMovimiento": {
+            "type": "string",
+            "description": "\"DB\" (débito) o \"CR\" (crédito).",
+            "nullable": true
+          },
+          "fechaAsiento": {
+            "type": "string",
+            "format": "date"
+          },
+          "monto": {
+            "type": "number",
+            "format": "double"
+          },
+          "estado": {
+            "type": "boolean",
+            "description": "true = activa; false = anulada (no afecta el balance)."
+          },
+          "balanceCuenta": {
+            "type": "number",
+            "description": "Balance de la cuenta después de aplicar la entrada (solo en la respuesta del POST).",
+            "format": "double",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false,
+        "description": "Una entrada contable tal como la devuelve el WS público."
+      },
+      "ErrorPublicoDto": {
+        "type": "object",
+        "properties": {
+          "mensaje": {
+            "type": "string",
+            "description": "Resumen del error.",
+            "nullable": true
+          },
+          "errores": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Detalle de cada problema encontrado (campo y motivo).",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false,
+        "description": "Formato de todos los errores del WS público."
+      },
+      "LoteEntradasPublicasDto": {
+        "required": [
+          "descripcion",
+          "movimientos",
+          "sistemaAuxiliarId"
+        ],
+        "type": "object",
+        "properties": {
+          "sistemaAuxiliarId": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "type": "integer",
+            "description": "Id del sistema auxiliar que origina el asiento (ver GET /sistemas-auxiliares).",
+            "format": "int32",
+            "example": 2
+          },
+          "descripcion": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string",
+            "description": "Descripción del asiento, máximo 200 caracteres. Se usa en todos los movimientos que no traigan la suya.",
+            "example": "Pago de nómina diciembre"
+          },
+          "fechaAsiento": {
+            "type": "string",
+            "description": "Fecha del asiento (AAAA-MM-DD). Opcional: si no se envía se usa la fecha de hoy.",
+            "format": "date",
+            "nullable": true,
+            "example": "2026-12-07"
+          },
+          "movimientos": {
+            "maxItems": 100,
+            "minItems": 2,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MovimientoPublicoDto"
+            },
+            "description": "Movimientos del asiento: entre 2 y 100 (al menos un débito y un crédito)."
+          }
+        },
+        "additionalProperties": false,
+        "description": "Asiento completo en un solo envío (lote). Comparten sistema auxiliar, descripción y fecha;\ncada movimiento lleva su cuenta, tipo y monto. Débitos y créditos deben sumar lo mismo (partida doble).\nSe guardan todas las entradas con el mismo número de asiento, o ninguna."
+      },
+      "LoteRegistradoDto": {
+        "type": "object",
+        "properties": {
+          "mensaje": {
+            "type": "string",
+            "nullable": true
+          },
+          "numeroAsiento": {
+            "type": "integer",
+            "description": "Número asignado al asiento. Úselo para consultarlo: GET /entradas-contables?numeroAsiento=...",
+            "format": "int32"
+          },
+          "cantidad": {
+            "type": "integer",
+            "description": "Cantidad de entradas (movimientos) guardadas.",
+            "format": "int32"
+          },
+          "totalDebitos": {
+            "type": "number",
+            "format": "double"
+          },
+          "totalCreditos": {
+            "type": "number",
+            "format": "double"
+          },
+          "entradas": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntradaPublicaDto"
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false,
+        "description": "Respuesta 201 al registrar un asiento (lote de entradas)."
+      },
+      "MovimientoPublicoDto": {
+        "required": [
+          "cuentaContableId",
+          "monto",
+          "tipoMovimiento"
+        ],
+        "type": "object",
+        "properties": {
+          "cuentaContableId": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "type": "integer",
+            "description": "Id de la cuenta contable (ver GET /cuentas-contables). Debe permitir transacciones.",
+            "format": "int32",
+            "example": 12
+          },
+          "tipoMovimiento": {
+            "minLength": 1,
+            "pattern": "^(DB|CR)$",
+            "type": "string",
+            "description": "\"DB\" (débito) o \"CR\" (crédito).",
+            "example": "DB"
+          },
+          "monto": {
+            "maximum": 999999999999.99,
+            "minimum": 0.01,
+            "type": "number",
+            "description": "Monto en pesos dominicanos, mayor que cero y con 2 decimales como máximo.",
+            "format": "double",
+            "example": 1700
+          },
+          "descripcion": {
+            "maxLength": 200,
+            "type": "string",
+            "description": "Opcional: descripción propia de este movimiento. Si no se envía se usa la del asiento.",
+            "nullable": true,
+            "example": "Nómina departamento de ventas"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Un movimiento (débito o crédito) sobre una cuenta dentro de un lote."
+      },
+      "SistemaPublicoDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "nombre": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false,
+        "description": "Sistema auxiliar activo que puede enviar entradas."
+      }
+    },
+    "securitySchemes": {
+      "ClaveApi": {
+        "type": "apiKey",
+        "description": "Clave única del WS público (/api/v1/public).",
+        "name": "X-Api-Key",
+        "in": "header"
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "WS público (sistemas auxiliares)"
+    }
+  ]
+}

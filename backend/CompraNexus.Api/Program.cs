@@ -83,7 +83,12 @@ builder.Services.AddControllers(options =>
     options.Filters.AddService<AuthAntiforgeryFilter>();
 });
 builder.Services.AddOpenApi();
-builder.Services.AddHttpClient<IAccountingGateway, AccountingGateway>(client => client.Timeout = TimeSpan.FromSeconds(12));
+var accountingTimeoutSeconds =
+    int.TryParse(builder.Configuration["Accounting:TimeoutSeconds"], out var configuredTimeout) && configuredTimeout > 0
+        ? configuredTimeout
+        : 60;
+builder.Services.AddHttpClient<IAccountingGateway, AccountingGateway>(client =>
+    client.Timeout = TimeSpan.FromSeconds(accountingTimeoutSeconds));
 builder.Services.AddCors(options => options.AddPolicy("frontend", p => p
     .WithOrigins(builder.Configuration["Frontend:Origin"] ?? "http://localhost:5173")
     .AllowAnyHeader().AllowAnyMethod()));
@@ -126,8 +131,8 @@ if (app.Environment.IsDevelopment())
         try
         {
             await db.Database.EnsureCreatedAsync();
-            await DevelopmentSeed.RunAsync(db);
             await SchemaPatches.ApplyAsync(db, app.Logger);
+            await DevelopmentSeed.RunAsync(db);
             await AdminBootstrap.EnsureInitialAdminAsync(db, app.Configuration, app.Logger);
             break;
         }

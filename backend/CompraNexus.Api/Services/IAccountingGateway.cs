@@ -1,12 +1,18 @@
-using CompraNexus.Api.Domain;
+using CompraNexus.Api.Contracts;
 
 namespace CompraNexus.Api.Services;
 
-/// <summary>Contrato interno con el servicio contable. La implementación real es <see cref="AccountingGateway"/>;
-/// las pruebas usan un HttpMessageHandler simulado, nunca el servicio de otro grupo.</summary>
+/// <summary>
+/// Contrato de integración con el WS público de Contabilidad (api-contabilidad.swagger.json).
+/// </summary>
 public interface IAccountingGateway
 {
     bool Configured { get; }
-    Task<int> PrepareAsync(PurchaseOrder order, CancellationToken ct);
-    Task<int> TransmitAsync(IEnumerable<AccountingEntry> entries, CancellationToken ct);
+    AccountingConfigStatusView GetConfigStatus();
+    Task<AccountingPreviewView> BuildPreviewAsync(int purchaseOrderId, CancellationToken ct);
+    Task<AccountingSendResult> SendOrderAsync(int purchaseOrderId, CancellationToken ct);
+    Task<AccountingSendResult> RetryBatchAsync(int batchId, CancellationToken ct);
+    Task<(int Sent, int Remaining, int Rejected)> RetryPendingAsync(CancellationToken ct);
+    Task<RemoteCatalogView> FetchRemoteCatalogAsync(CancellationToken ct);
+    Task<RemoteVerificationView> VerifyRemoteEntryAsync(int numeroAsiento, CancellationToken ct);
 }
