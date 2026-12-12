@@ -5,7 +5,10 @@ export interface Lookup {
   id: number;
   name?: string;
   description?: string;
+  brand?: string;
+  taxId?: string;
   commercialName?: string;
+  unitMeasureId?: number;
   departmentId?: number;
   inventoryTypeId?: number;
   debitAccountId?: number;

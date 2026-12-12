@@ -32,7 +32,7 @@ services:
       Accounting__ApiKey: "${ACCOUNTING_API_KEY:-}"
       Accounting__AuxiliarySystemId: "${ACCOUNTING_AUXILIARY_SYSTEM_ID:-7}"
       Accounting__DefaultDebitAccountId: "${ACCOUNTING_DEFAULT_DEBIT_ACCOUNT_ID:-80}"
-      Accounting__AccountsPayableAccountId: "${ACCOUNTING_ACCOUNTS_PAYABLE_ACCOUNT_ID:-82}"
+      Accounting__AccountsPayableAccountId: "${ACCOUNTING_ACCOUNTS_PAYABLE_ACCOUNT_ID:-6}"
       Accounting__TimeoutSeconds: "${ACCOUNTING_TIMEOUT_SECONDS:-60}"
       Auth__BootstrapEmail: "${COMPRANEXUS_ADMIN_EMAIL:-}"
       Auth__BootstrapPassword: "${COMPRANEXUS_ADMIN_PASSWORD:-}"

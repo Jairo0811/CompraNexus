@@ -20,8 +20,11 @@ export function statusPillClass(status: string): string {
     case 'Activo':
       return 'pill ok';
     case 'Recibida':
+      return 'pill received';
     case 'Aprobada':
       return 'pill info';
+    case 'Borrador':
+      return 'pill draft';
     case 'Pendiente':
     case 'Enviando':
       return 'pill warn';

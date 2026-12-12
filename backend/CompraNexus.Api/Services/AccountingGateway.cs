@@ -42,7 +42,7 @@ public sealed class AccountingGateway : IAccountingGateway
         configuration.GetSection(AccountingOptions.SectionName).Bind(_options);
         if (_options.AuxiliarySystemId <= 0) _options.AuxiliarySystemId = 7;
         if (_options.DefaultDebitAccountId <= 0) _options.DefaultDebitAccountId = 80;
-        if (_options.AccountsPayableAccountId <= 0) _options.AccountsPayableAccountId = 82;
+        if (_options.AccountsPayableAccountId <= 0) _options.AccountsPayableAccountId = 6;
         if (_options.TimeoutSeconds <= 0) _options.TimeoutSeconds = 60;
         if (_options.MaxAttempts <= 0) _options.MaxAttempts = 5;
     }

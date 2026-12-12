@@ -20,9 +20,9 @@ public sealed class AccountingOptions
     public int DefaultDebitAccountId { get; set; } = 80;
     public string DefaultDebitAccountLabel { get; set; } = "80 - Compra de Mercancias";
 
-    /// <summary>Cuenta crédito por defecto (Permite Mov = S): 82 = Cuentas x Pagar Proveedor X.</summary>
-    public int AccountsPayableAccountId { get; set; } = 82;
-    public string AccountsPayableAccountLabel { get; set; } = "82 - Cuentas x Pagar Proveedor X";
+    /// <summary>Cuenta crédito por defecto (Permite Mov = S): 6 = Cuentas x Pagar Proveedor X.</summary>
+    public int AccountsPayableAccountId { get; set; } = 6;
+    public string AccountsPayableAccountLabel { get; set; } = "6 - Cuentas x Pagar Proveedor X";
 
     /// <summary>Timeout amplio (60s) para absorber cold starts en Azure App Service / Azure SQL.</summary>
     public int TimeoutSeconds { get; set; } = 60;
