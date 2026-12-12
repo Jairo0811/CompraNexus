@@ -27,6 +27,7 @@ export function statusPillClass(status: string): string {
       return 'pill draft';
     case 'Pendiente':
     case 'Enviando':
+    case 'PorVerificar':
       return 'pill warn';
     case 'Anulada':
     case 'Error':

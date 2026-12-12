@@ -45,7 +45,7 @@ export function Accounting() {
     setBusy('retryAll'); setError(''); setNotice('');
     try {
       const result = await api<{ sent: number; remaining: number; rejected: number }>('/accounting/retry', { method: 'POST' });
-      setNotice(`Reintento completado. Enviados: ${result.sent} · Pendientes/Error: ${result.remaining} · Rechazados: ${result.rejected}.`);
+      setNotice(`Envío de lotes pendientes sin intentos previos: ${result.sent} confirmados · ${result.remaining} pendientes · ${result.rejected} rechazados. Los resultados inciertos requieren conciliación manual.`);
       await load();
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(null); }
@@ -220,7 +220,8 @@ export function Accounting() {
                       onClick={() => { setInspecting(b); setInspectTab('lines'); setVerification(null); }}>
                       <Eye size={16}/>
                     </button>
-                    {configured && b.status !== 'Enviado' && (
+                    {configured && (b.status === 'Pendiente' || b.status === 'Rechazado')
+                      && b.attempts < (config?.maxAttempts ?? 5) && (
                       <button className="icon-button" title="Reenviar lote" disabled={!!busy}
                         aria-label={'Reintentar ' + b.purchaseOrderNumber}
                         onClick={() => void retryOne(b)}>

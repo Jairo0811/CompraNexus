@@ -86,7 +86,8 @@ export function OrderDetail({
     ]);
     setOrder(o);
     setPreview(p);
-    if (p.existingBatch?.status === 'Error' || p.existingBatch?.status === 'Rechazado') {
+    if (p.existingBatch?.status === 'Error' || p.existingBatch?.status === 'Rechazado'
+        || p.existingBatch?.status === 'PorVerificar') {
       setInspectorOpen(true);
       setInspectorTab('response');
     }
@@ -136,7 +137,8 @@ export function OrderDetail({
   const handleSendAccounting = () => void runAction('send', async () => {
     const res = await api<AccountingSendResult>('/purchase-orders/' + orderId + '/accounting', { method: 'POST' });
     setNotice(res.message);
-    if (res.batch.status === 'Error' || res.batch.status === 'Rechazado') {
+    if (res.batch.status === 'Error' || res.batch.status === 'Rechazado'
+        || res.batch.status === 'PorVerificar') {
       setInspectorOpen(true);
       setInspectorTab('response');
     }
@@ -174,10 +176,10 @@ export function OrderDetail({
   const guidance = stageGuidance(order, preview?.configured ?? false);
 
   const sendButtonLabel = () => {
+    if (!preview?.configured) return busyAction === 'send' ? 'Preparando asiento local...' : 'Preparar asiento local';
     if (busyAction === 'send') return 'Transmitiendo al WS...';
-    if (batch?.status === 'Error') return 'Reintentar envío a Contabilidad';
-    if (batch?.status === 'Rechazado') return 'Reenviar con configuración actual';
-    return 'Contabilizar en WS';
+    if (batch?.status === 'Rechazado') return 'Reintentar tras corregir el rechazo';
+    return 'Enviar a Contabilidad';
   };
 
   return <>
