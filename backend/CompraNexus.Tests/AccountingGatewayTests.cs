@@ -17,10 +17,45 @@ public class AccountingGatewayTests
 {
     private sealed record Arrangement(CompraNexusDbContext Db, AccountingGateway Gateway, PurchaseOrder Order);
 
+    private sealed class StubCatalogHandler(HttpMessageHandler inner, string accounts, string systems)
+        : DelegatingHandler(inner)
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                var json = path switch
+                {
+                    "/api/v1/public/cuentas-contables" => accounts,
+                    "/api/v1/public/sistemas-auxiliares" => systems,
+                    _ => null
+                };
+                if (json is not null)
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(json, Encoding.UTF8, "application/json")
+                    });
+            }
+            return base.SendAsync(request, cancellationToken);
+        }
+    }
+
+    private const string DefaultCatalogAccounts = """
+        [{"id":80,"descripcion":"Compra de Mercancias","tipoCuenta":"Costos","origen":"DB","balance":0},
+         {"id":82,"descripcion":"Cuentas por Pagar Proveedor X","tipoCuenta":"Pasivo","origen":"CR","balance":0}]
+        """;
+    private const string DefaultCatalogSystems = """[{"id":7,"nombre":"Compras"}]""";
+
     private static async Task<Arrangement> ArrangeAsync(
         FakeAccountingHandler handler,
         string? maxAttempts = null,
-        bool configured = true)
+        bool configured = true,
+        bool enablePosting = true,
+        bool useCatalogStub = true,
+        string? accountsJson = null,
+        string? systemsJson = null)
     {
         var db = new CompraNexusDbContext(new DbContextOptionsBuilder<CompraNexusDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
@@ -30,6 +65,7 @@ public class AccountingGatewayTests
             ["Accounting:AuxiliarySystemId"] = "7",
             ["Accounting:DefaultDebitAccountId"] = "80",
             ["Accounting:AccountsPayableAccountId"] = "82",
+            ["Accounting:EnableRemotePosting"] = enablePosting ? "true" : "false",
         };
         if (configured)
         {
@@ -65,7 +101,11 @@ public class AccountingGatewayTests
         db.PurchaseOrders.Add(order);
         await db.SaveChangesAsync();
 
-        var gateway = new AccountingGateway(new HttpClient(handler), config, db);
+        var httpHandler = useCatalogStub
+            ? new StubCatalogHandler(handler, accountsJson ?? DefaultCatalogAccounts,
+                systemsJson ?? DefaultCatalogSystems)
+            : handler;
+        var gateway = new AccountingGateway(new HttpClient(httpHandler), config, db);
         return new Arrangement(db, gateway, order);
     }
 
@@ -290,7 +330,7 @@ public class AccountingGatewayTests
             };
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
         });
-        var a = await ArrangeAsync(handler);
+        var a = await ArrangeAsync(handler, useCatalogStub: false);
 
         var catalog = await a.Gateway.FetchRemoteCatalogAsync(CancellationToken.None);
         Assert.True(catalog.Connected);
@@ -304,6 +344,97 @@ public class AccountingGatewayTests
         Assert.Equal(77, verify.NumeroAsiento);
         Assert.Single(verify.Entries);
         Assert.Equal("Compras", verify.Entries[0].SistemaAuxiliarNombre);
+    }
+
+    [Fact]
+    public async Task Preflight_ValidCatalog_IsReadOnlyAndReportsMatchingAccounts()
+    {
+        var handler = FakeAccountingHandler.CreatedBatch();
+        var a = await ArrangeAsync(handler);
+
+        var result = await a.Gateway.PreflightAsync(a.Order.Id, CancellationToken.None);
+
+        Assert.True(result.Configured);
+        Assert.True(result.RemotePostingEnabled);
+        Assert.True(result.CatalogReachable);
+        Assert.True(result.CanSubmitToWs);
+        Assert.Equal("Compras", result.AuxiliarySystemName);
+        Assert.Equal(2, result.Accounts.Count);
+        Assert.All(result.Accounts, item => Assert.True(item.Found));
+        Assert.Empty(result.Issues);
+        Assert.NotEmpty(result.Warnings);
+        Assert.Equal(0, handler.Calls);
+        Assert.Empty(a.Db.AccountingBatches);
+        Assert.Equal(OrderRules.Received, a.Db.PurchaseOrders.Single().Status);
+    }
+
+    [Fact]
+    public async Task Preflight_WithoutManualPostingApproval_NeverSendsRemotePost()
+    {
+        var handler = FakeAccountingHandler.CreatedBatch();
+        var a = await ArrangeAsync(handler, enablePosting: false);
+
+        var before = await a.Gateway.PreflightAsync(a.Order.Id, CancellationToken.None);
+        Assert.True(before.CatalogReachable);
+        Assert.False(before.CanSubmitToWs);
+        Assert.Contains(before.Issues, issue => issue.Contains("ACCOUNTING_ENABLE_REMOTE_POSTING"));
+
+        var prepared = await a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None);
+        Assert.Equal(AccountingStatus.Pending, prepared.Batch.Status);
+        Assert.Equal(0, prepared.Batch.Attempts);
+        Assert.Equal(0, handler.Calls);
+        Assert.Equal(OrderRules.Received, a.Db.PurchaseOrders.Single().Status);
+
+        var controller = new AccountingController(a.Db, a.Gateway);
+        Assert.IsType<BadRequestObjectResult>(await controller.Retry(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Preflight_MissingAccount_BlocksSendBeforePersistingAnyBatch()
+    {
+        var handler = FakeAccountingHandler.CreatedBatch();
+        var a = await ArrangeAsync(handler, accountsJson:
+            """[{"id":80,"descripcion":"Compra de Mercancias","tipoCuenta":"Costos","origen":"DB","balance":0}]""");
+
+        var preflight = await a.Gateway.PreflightAsync(a.Order.Id, CancellationToken.None);
+        Assert.True(preflight.CatalogReachable);
+        Assert.False(preflight.CanSubmitToWs);
+        Assert.Contains(preflight.Issues, issue => issue.Contains("#82"));
+        Assert.Contains(preflight.Accounts, account => account.AccountId == 82 && !account.Found);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None));
+        Assert.Contains("catálogo", ex.Message);
+        Assert.Empty(a.Db.AccountingBatches);
+        Assert.Equal(0, handler.Calls);
+    }
+
+    [Fact]
+    public async Task Preflight_MissingAuxiliary_BlocksRemoteSend()
+    {
+        var handler = FakeAccountingHandler.CreatedBatch();
+        var a = await ArrangeAsync(handler, systemsJson: """[{"id":11,"nombre":"Otros"}]""");
+        var preflight = await a.Gateway.PreflightAsync(a.Order.Id, CancellationToken.None);
+        Assert.False(preflight.CanSubmitToWs);
+        Assert.Contains(preflight.Issues, issue => issue.Contains("auxiliar #7"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None));
+        Assert.Equal(0, handler.Calls);
+    }
+
+    [Fact]
+    public async Task Preflight_Unconfigured_DoesNotContactWsOrChangeState()
+    {
+        var handler = FakeAccountingHandler.CreatedBatch();
+        var a = await ArrangeAsync(handler, configured: false);
+
+        var result = await a.Gateway.PreflightAsync(a.Order.Id, CancellationToken.None);
+        Assert.False(result.Configured);
+        Assert.False(result.CatalogReachable);
+        Assert.False(result.CanSubmitToWs);
+        Assert.Empty(a.Db.AccountingBatches);
+        Assert.Equal(0, handler.Calls);
     }
 
     [Fact]
