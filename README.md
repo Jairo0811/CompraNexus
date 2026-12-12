@@ -416,25 +416,25 @@ El workflow `.github/workflows/ci.yml` valida automáticamente:
 
 ---
 
-## 🔗 Integración con Contabilidad
+## 🔗 Integración con Contabilidad — examen final
 
-CompraNexus genera dos registros contables por orden confirmada como propuesta académica: uno **DB** y otro **CR**, ambos con identificador UUID.
+El módulo contable prepara asientos de partida doble por tipos de inventario,
+registra lotes `AccountingBatches`, transmite solicitudes mediante
+`POST /api/v1/public/entradas-contables/lote` con `X-Api-Key` y ofrece
+trazabilidad, consulta de catálogo y reintentos controlados.
 
-La integración se configura mediante:
+Variables locales: `ACCOUNTING_BASE_URL`, `ACCOUNTING_API_KEY`,
+`ACCOUNTING_AUXILIARY_SYSTEM_ID` y `ACCOUNTING_ACCOUNTS_PAYABLE_ACCOUNT_ID`.
+La cuenta de contrapartida debe comprobarse contra el catálogo real del WS;
+el backend evita enviar partidas que debiten y acrediten la misma cuenta.
 
-```text
-Accounting__ServiceUrl
-Accounting__BearerToken
-```
+**Atención a datos existentes:** la versión contable conserva un bloqueo preventivo
+(SQL `51042`) para bases creadas con el esquema antiguo de `AccountingEntries`.
+Esto **protege los registros heredados**, pero aún requiere una migración de datos
+validada antes de desplegar sobre la base del segundo parcial. No ejecutar
+`docker compose down -v` ni instalar la rama sin una copia de seguridad.
 
-En Docker:
-
-```text
-ACCOUNTING_SERVICE_URL
-ACCOUNTING_BEARER_TOKEN
-```
-
-Si no existe una URL configurada, los asientos permanecen en estado **Pendiente**. El contrato actual es provisional y no debe considerarse una integración certificada hasta acordar URL, autenticación, esquema JSON, cuentas y respuesta con el grupo de Contabilidad.
+Documentación técnica: [integración contable y límites](docs/INTEGRATION.md).
 
 ---
 
@@ -456,7 +456,7 @@ Docker Compose ya permite levantar localmente SQL Server, API y frontend. Sin em
 
 - [Arquitectura y modelo de datos](docs/ARCHITECTURE.md)
 - [Trazabilidad del enunciado](docs/REQUIREMENTS.md)
-- [Contrato provisional de Contabilidad](docs/INTEGRATION.md)
+- [Contrato y configuración de Contabilidad](docs/INTEGRATION.md)
 - [Despliegue local y futura nube](docs/DEPLOYMENT.md)
 
 ---

@@ -70,7 +70,10 @@ public abstract class CatalogController<T>(CompraNexusDbContext db) : Controller
 
     private async Task<bool> ForeignKeysValid(T entity) => entity switch
     {
-        Article x => x.UnitMeasureId > 0 && await db.UnitMeasures.AnyAsync(u => u.Id == x.UnitMeasureId),
+        Article x => x.UnitMeasureId > 0
+            && await db.UnitMeasures.AnyAsync(u => u.Id == x.UnitMeasureId)
+            && x.InventoryTypeId > 0
+            && await db.InventoryTypes.AnyAsync(t => t.Id == x.InventoryTypeId),
         Employee x => x.DepartmentId > 0 && await db.Departments.AnyAsync(d => d.Id == x.DepartmentId),
         _ => true
     };
@@ -81,6 +84,9 @@ public sealed class DepartmentsController(CompraNexusDbContext db) : CatalogCont
 
 [Route("api/units")]
 public sealed class UnitsController(CompraNexusDbContext db) : CatalogController<UnitMeasure>(db) { }
+
+[Route("api/inventory-types")]
+public sealed class InventoryTypesController(CompraNexusDbContext db) : CatalogController<InventoryType>(db) { }
 
 [Route("api/suppliers")]
 public sealed class SuppliersController(CompraNexusDbContext db) : CatalogController<Supplier>(db) { }
