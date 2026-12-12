@@ -122,3 +122,6 @@ jobs:
       - name: Validate password repair script
         shell: pwsh
         run: ./scripts/Test-StartupConfig.ps1
+      - name: Validate read-only SQL credential alignment checker (no Docker)
+        shell: pwsh
+        run: ./scripts/Test-SqlCredentialAlignment.Tests.ps1
