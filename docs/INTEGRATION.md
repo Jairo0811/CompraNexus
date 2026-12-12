@@ -2,6 +2,51 @@
 
 CompraNexus se integra directamente con el contrato OpenAPI definido en [api-contabilidad.swagger.json](../api-contabilidad.swagger.json).
 
+## Dirección proporcionada para el WS de Contabilidad (12 de diciembre de 2026)
+
+El equipo recibió este enlace Swagger:
+
+- [Swagger del servicio de Contabilidad](https://api-contabilidad-jsamuel01.azurewebsites.net/swagger/index.html)
+- **URL base candidata** para `ACCOUNTING_BASE_URL`: `https://api-contabilidad-jsamuel01.azurewebsites.net`
+
+**Estado:** dirección proporcionada para la integración; su disponibilidad y el acceso autenticado **no están confirmados** por CompraNexus. El archivo `api-contabilidad.swagger.json` del repositorio describe las rutas y `X-Api-Key`, pero no incluye credenciales ni la dirección de un despliegue.
+
+### Comprobación externa desde Windows PowerShell (sin clave y sin POST)
+
+```powershell
+$base = 'https://api-contabilidad-jsamuel01.azurewebsites.net'
+Test-NetConnection api-contabilidad-jsamuel01.azurewebsites.net -Port 443
+
+try {
+    $r = Invoke-WebRequest -UseBasicParsing -Uri "$base/swagger/index.html" -TimeoutSec 30
+    "Swagger: HTTP $([int]$r.StatusCode)"
+} catch {
+    if ($_.Exception.Response) {
+        "Swagger: HTTP $([int]$_.Exception.Response.StatusCode)"
+    } else {
+        "Swagger: error de red o DNS. $($_.Exception.Message)"
+    }
+}
+
+try {
+    $r = Invoke-WebRequest -UseBasicParsing -Uri "$base/api/v1/public/sistemas-auxiliares" -TimeoutSec 30
+    "Catálogo sin clave: HTTP $([int]$r.StatusCode)"
+} catch {
+    if ($_.Exception.Response) {
+        "Catálogo sin clave: HTTP $([int]$_.Exception.Response.StatusCode)"
+    } else {
+        "Catálogo: error de red o DNS. $($_.Exception.Message)"
+    }
+}
+```
+
+- `HTTP 200` en Swagger indica que se obtuvo la página, pero no valida autenticación ni contabilización.
+- `HTTP 401` en el catálogo **sin clave** es compatible con el contrato `X-Api-Key`; no significa que la clave real esté validada.
+- Fallos DNS, conexión, `403`, `404` o `5xx` necesitan diagnóstico del despliegue antes de habilitar envíos.
+- Obtener la clave **por canal privado y autorizado**. Añadir `ACCOUNTING_BASE_URL` y `ACCOUNTING_API_KEY` solo en el archivo `.env` local, nunca en Git, capturas o registros.
+- Mantener `ACCOUNTING_ENABLE_REMOTE_POSTING=false` y recrear **solo** la API con `docker compose up -d --no-deps --force-recreate api`; después ejecutar el preflight de la orden recibida.
+- Confirmar con el equipo de Contabilidad los IDs de auxiliar y cuentas antes de cualquier `POST`. La contrapartida #6 continúa provisional.
+
 ## Autenticación y Configuración
 
 Todas las peticiones al WS público de Contabilidad utilizan el header `X-Api-Key`.
