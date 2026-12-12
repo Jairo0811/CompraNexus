@@ -243,6 +243,76 @@ public class SqlServerIntegrationTests : SqlServerTestBase
     }
 
     [SqlServerFact]
+    public async Task ReceiveOrder_ConcurrentRequestsForSameOrder_IncreaseStockExactlyOnce()
+    {
+        int orderId;
+        int articleId;
+        await using (var setup = NewDb())
+        {
+            var seed = await SeedAsync(setup);
+            articleId = seed.ArticleId;
+            orderId = (await AddOrderAsync(setup, seed, "OC-RACE-SAME", OrderRules.Approved, 4, 100m)).Id;
+        }
+
+        var start = new TaskCompletionSource();
+        var tasks = Enumerable.Range(0, 6).Select(_ => Task.Run(async () =>
+        {
+            await using var concurrentDb = NewDb();
+            await start.Task;
+            return await Orders(concurrentDb).Receive(orderId, CancellationToken.None);
+        })).ToArray();
+        start.SetResult();
+
+        var results = await Task.WhenAll(tasks);
+        Assert.Equal(1, results.Count(r => r.Result is OkObjectResult));
+        Assert.Equal(5, results.Count(r => r.Result is ConflictObjectResult));
+
+        await using var verify = NewDb();
+        Assert.Equal(14, await verify.Articles.Where(a => a.Id == articleId)
+            .Select(a => a.Stock).SingleAsync());
+        Assert.Equal(OrderRules.Received, await verify.PurchaseOrders.Where(o => o.Id == orderId)
+            .Select(o => o.Status).SingleAsync());
+    }
+
+    [SqlServerFact]
+    public async Task ReceiveOrder_ConcurrentDifferentOrdersForSameArticle_PreservesAllIncrements()
+    {
+        int[] orderIds;
+        int articleId;
+        await using (var setup = NewDb())
+        {
+            var seed = await SeedAsync(setup);
+            articleId = seed.ArticleId;
+            var created = new List<int>();
+            for (var index = 0; index < 6; index++)
+            {
+                var order = await AddOrderAsync(setup, seed,
+                    $"OC-RACE-{index}", OrderRules.Approved, index + 1, 25m);
+                created.Add(order.Id);
+            }
+            orderIds = created.ToArray();
+        }
+
+        var start = new TaskCompletionSource();
+        var tasks = orderIds.Select(orderId => Task.Run(async () =>
+        {
+            await using var concurrentDb = NewDb();
+            await start.Task;
+            return await Orders(concurrentDb).Receive(orderId, CancellationToken.None);
+        })).ToArray();
+        start.SetResult();
+
+        var results = await Task.WhenAll(tasks);
+        Assert.All(results, result => Assert.IsType<OkObjectResult>(result.Result));
+
+        await using var verify = NewDb();
+        // Seed original = 10; cantidades 1+2+3+4+5+6 = 21.
+        Assert.Equal(31, await verify.Articles.Where(a => a.Id == articleId)
+            .Select(a => a.Stock).SingleAsync());
+        Assert.Equal(6, await verify.PurchaseOrders.CountAsync(o => o.Status == OrderRules.Received));
+    }
+
+    [SqlServerFact]
     public async Task Delete_RemovesDraftWithItsLines_ButKeepsApprovedOrders()
     {
         await using var db = NewDb();

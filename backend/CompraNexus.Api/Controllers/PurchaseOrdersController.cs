@@ -193,41 +193,83 @@ public sealed class PurchaseOrdersController(CompraNexusDbContext db, IAccountin
 
         var adjustments = new List<StockAdjustmentItem>();
         var now = DateTimeOffset.UtcNow;
+        var received = false;
 
-        async Task ApplyReceiptAsync()
+        if (db.Database.IsRelational())
         {
-            adjustments.Clear();
-            // Agrupa por artículo por si una orden repite el mismo artículo en varias líneas.
+            // SQL Server: reclamar una única vez la transición Aprobada -> Recibida
+            // y aplicar incrementos ATÓMICOS en el servidor (Stock = Stock + cantidad).
+            // Leer Stock en EF y después SaveChanges perdía actualizaciones cuando
+            // dos órdenes distintas afectaban al mismo artículo simultáneamente.
+            var grouped = order.Lines.GroupBy(l => l.ArticleId)
+                .OrderBy(g => g.Key) // Orden estable reduce riesgo de interbloqueos.
+                .Select(g => new
+                {
+                    ArticleId = g.Key,
+                    ArticleDescription = g.First().Article.Description,
+                    Quantity = g.Sum(l => l.Quantity)
+                }).ToArray();
+
+            var strategy = db.Database.CreateExecutionStrategy();
+            await strategy.ExecuteAsync(async () =>
+            {
+                adjustments.Clear();
+                await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+                var claimed = await db.PurchaseOrders
+                    .Where(o => o.Id == id && o.Status == OrderRules.Approved)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(o => o.Status, OrderRules.Received)
+                        .SetProperty(o => o.ReceivedAtUtc, now), ct);
+
+                if (claimed != 1)
+                    return; // Otra solicitud ya recibió/anuló la orden: rollback al salir.
+
+                foreach (var item in grouped)
+                {
+                    var quantity = item.Quantity;
+                    var changed = await db.Articles.Where(a => a.Id == item.ArticleId)
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(a => a.Stock, a => a.Stock + quantity), ct);
+                    if (changed != 1)
+                        throw new DbUpdateConcurrencyException(
+                            $"El artículo {item.ArticleId} ya no está disponible para la recepción.");
+
+                    // La fila actualizada sigue bloqueada hasta COMMIT: el saldo
+                    // refleja exactamente nuestro incremento aun bajo concurrencia.
+                    var newStock = await db.Articles.AsNoTracking()
+                        .Where(a => a.Id == item.ArticleId)
+                        .Select(a => a.Stock).SingleAsync(ct);
+                    adjustments.Add(new StockAdjustmentItem(
+                        item.ArticleId, item.ArticleDescription, newStock - quantity, quantity, newStock));
+                }
+
+                await tx.CommitAsync(ct);
+                received = true;
+            });
+
+            if (!received)
+                return Conflict(new { message = "La orden ya fue recibida o cambió de estado en otra solicitud. Se evitó duplicar las existencias." });
+        }
+        else
+        {
+            // Proveedor InMemory usado únicamente en las pruebas unitarias;
+            // SQL Server utiliza siempre la ruta atómica anterior.
             foreach (var group in order.Lines.GroupBy(l => l.ArticleId))
             {
                 var article = group.First().Article;
-                var prev = article.Stock;
-                var qty = group.Sum(l => l.Quantity);
-                article.Stock = prev + qty;
-                adjustments.Add(new StockAdjustmentItem(article.Id, article.Description, prev, qty, article.Stock));
+                var quantity = group.Sum(l => l.Quantity);
+                var previous = article.Stock;
+                article.Stock = checked(previous + quantity);
+                adjustments.Add(new StockAdjustmentItem(article.Id, article.Description,
+                    previous, quantity, article.Stock));
             }
-
             order.Status = OrderRules.Received;
             order.ReceivedAtUtc = now;
             await db.SaveChangesAsync(ct);
         }
 
-        if (db.Database.IsRelational())
-        {
-            var strategy = db.Database.CreateExecutionStrategy();
-            await strategy.ExecuteAsync(async () =>
-            {
-                await using var tx = await db.Database.BeginTransactionAsync(ct);
-                await ApplyReceiptAsync();
-                await tx.CommitAsync(ct);
-            });
-        }
-        else
-        {
-            await ApplyReceiptAsync();
-        }
-
-        return Ok(new ReceiveOrderResult(order.Id, order.Number, order.Status, now, adjustments));
+        return Ok(new ReceiveOrderResult(order.Id, order.Number, OrderRules.Received, now, adjustments));
     }
 
     [Authorize(Roles = "Administrador,Compras")]
