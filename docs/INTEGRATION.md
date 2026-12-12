@@ -34,8 +34,8 @@ Todas las peticiones al WS público de Contabilidad utilizan el header `X-Api-Ke
 
 - Cada orden en estado **`Recibida`** genera un único `AccountingBatch` (índice único en `PurchaseOrderId`).
 - Se persisten `RequestPayloadJson`, `ResponsePayloadJson`, `HttpStatusCode`, `ExternalEntryNumber` (`numeroAsiento`), `ExternalLineId`, `PostBalance`, `Attempts` y `SentAtUtc`.
-- Al recibir HTTP **`201 Created`**, la orden pasa a **`Contabilizada`** y queda protegida contra reenvíos duplicados.
-- Errores transitorios (`5xx`, `408`, `429`, timeout/red) pasan a `Error` y pueden reintentarse; errores `400`/`401` pasan a `Rechazado` mostrando `mensaje` y `errores[]` devueltos por el WS.
+- Solo HTTP **`201 Created`** con número externo, cantidad y totales válidos permite pasar a **`Contabilizada`**.
+- Resultados inciertos (`5xx`, `408`, `429`, timeout/red o respuesta `2xx` incompleta) pasan a `PorVerificar`: **no** se reenvían automáticamente, por posible duplicación remota. Los rechazos definidos `400`/`401` pasan a `Rechazado` mostrando `mensaje` y `errores[]` del WS.
 
 
 ## Advertencia de migración desde el segundo parcial
