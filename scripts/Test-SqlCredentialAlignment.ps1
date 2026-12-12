@@ -50,7 +50,7 @@ if ([string]::IsNullOrWhiteSpace($localPassword)) {
 # Una segunda copia dentro del mismo archivo puede sobrescribir la intencion
 # del operador; fallamos cerrado antes de continuar.
 if ($CheckFileOnly) {
-    Write-Host 'Estructura de .env: OK. No se accedio a Docker ni se mostraron claves.'
+    Write-Output 'Estructura de .env: OK. No se accedio a Docker ni se mostraron claves.'
     return
 }
 
