@@ -98,7 +98,7 @@ export function Accounting() {
     <div className={'info-box ' + (config?.remotePostingEnabled ? 'ready' : '')}>
       <Link2 size={18}/>
       <div className="ws-config-summary">
-        <strong>{!configured ? 'WS Contabilidad sin configurar' : config?.remotePostingEnabled ? 'WS configurado · envíos habilitados' : 'WS configurado · modo solo lectura / preparación'}</strong>
+        <strong>{!configured ? 'WS Contabilidad sin configurar' : config?.remotePostingEnabled ? 'WS configurado · envíos habilitados' : 'WS configurado · envío deshabilitado (conexión no verificada)'}</strong>
         {config && (
           <small>
             URL: <span className="mono">{config.baseUrl || '(vacía)'}</span> ·
@@ -182,7 +182,7 @@ export function Accounting() {
           <p>Lotes de partida doble enviados a POST /api/v1/public/entradas-contables/lote</p>
         </div>
         <button disabled={!config?.remotePostingEnabled || !!busy} className="button" onClick={() => void retryAll()}>
-          <RefreshCw size={16}/> {busy === 'retryAll' ? 'Reintentando...' : 'Reintentar pendientes/error'}
+          <RefreshCw size={16}/> {busy === 'retryAll' ? 'Reintentando...' : 'Enviar pendientes sin intentos'}
         </button>
       </div>
       <div className="table-scroll">
@@ -244,7 +244,7 @@ export function Accounting() {
             {batches.length === 0 && (
               <tr>
                 <td colSpan={9} className="empty">
-                  No hay lotes contables registrados. Recibe una orden de compra y envíala a Contabilidad desde su detalle.
+                  No hay lotes contables registrados. En una orden recibida puedes validar el WS y preparar un asiento local antes de habilitar envíos.
                 </td>
               </tr>
             )}
