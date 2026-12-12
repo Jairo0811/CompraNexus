@@ -329,6 +329,9 @@ cd CompraNexus
 
 > El arranque recomendado genera una contraseña fuerte únicamente si la de `.env` es inválida y conserva el volumen. No ejecute `docker compose down -v`: eliminaría la base de datos. Si el volumen ya estaba inicializado, la contraseña almacenada no cambia al modificar `.env`; consulte [la recuperación segura de SQL Server](docs/DEPLOYMENT.md). Para restablecer la contraseña del administrador de la aplicación, use [la recuperación local del administrador](docs/ADMIN-RECOVERY.md).
 
+Para detectar una contraseña SQL desalineada **sin revelar secretos** y rotarla desde SSMS conservando el volumen, consulta [la guía de rotación SQL](docs/DEPLOYMENT.md#rotación-segura-del-password-sql-sa-volumen-existente) y ejecuta `./scripts/Test-SqlCredentialAlignment.ps1` en PowerShell.
+
+
 ### Acceso al sistema y recuperación del administrador
 
 - **Pantalla de acceso:** [http://localhost:8088/login](http://localhost:8088/login).

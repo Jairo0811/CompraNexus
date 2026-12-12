@@ -56,6 +56,52 @@ El script corrige automáticamente una **configuración débil o de ejemplo**. N
 
 En un entorno académico sin datos previos, la instancia que falló **antes** de establecer una contraseña suele recuperarse al generar una nueva clave fuerte y recrear el contenedor, conservando el mismo volumen. Si no funciona, muestre el nuevo log **ocultando las credenciales** para decidir la recuperación adecuada.
 
+## Rotación segura del password SQL sa (volumen existente)
+
+**Primero**: guarda la contraseña nueva en un gestor privado; nunca la publiques
+en chats, documentación, commits, capturas ni argumentos de la terminal.
+
+La contraseña que acepta SQL Server **no se cambia** por modificar la variable
+`MSSQL_SA_PASSWORD` en `.env`. No repitas recreaciones de la API para
+solucionar un error `18456 / State 8`.
+
+**Antes de rotar**, ejecuta desde la raíz del repositorio:
+
+```powershell
+.\scripts\Test-SqlCredentialAlignment.ps1
+```
+
+La comprobación es **solo lectura**: confirma que `.env` coincide con la
+variable del contenedor SQL y que la contraseña permite autenticar `sa`.
+No muestra claves, no modifica archivos ni ejecuta migraciones. También
+existe `-CheckFileOnly` para validar la estructura de un `.env` sin Docker.
+
+**Rotación manual controlada con SSMS** (solo una vez, sin destruir datos):
+
+1. Comprueba que existe una copia de seguridad SQL Server válida fuera del volumen.
+2. Detén solo la API: `docker compose stop api`. SQL Server debe continuar activo.
+3. En SSMS, conecta a `localhost,14330` como `sa` usando la contraseña **actual**;
+   abre **Security → Logins → sa → Properties** y establece una contraseña
+   **nueva, fuerte y única**. Guarda y verifica una nueva conexión con ella.
+4. Actualiza **solo** `MSSQL_SA_PASSWORD` en el `.env` local para que coincida
+   exactamente con la nueva contraseña. No modifiques las demás variables.
+5. Sin borrar volúmenes, recrea primero SQL Server con el nuevo entorno y después la API:
+
+   ```powershell
+   docker compose up -d --no-deps --force-recreate sqlserver
+   docker compose up -d --no-deps --force-recreate api
+   .\scripts\Test-SqlCredentialAlignment.ps1
+   Invoke-RestMethod http://localhost:5098/health
+   ```
+
+6. Verifica la orden y el inventario con consultas de solo lectura, como en
+   `docs/INTEGRATION.md`. Nunca uses `docker compose down -v`.
+
+**Si la rotación falló entre pasos**, conserva el volumen y la contraseña
+recién asignada. Recupera la conexión en SSMS antes de reconfigurar `.env`.
+No intentes adivinar contraseñas ni regeneres el password mediante el script
+de arranque en una instancia ya inicializada.
+
 ## Desarrollo sin la API en Docker
 
 Con SQL Server de Docker operativo, establezca `ConnectionStrings__SqlServer` usando `Server=localhost,14330` en PowerShell y ejecute:
