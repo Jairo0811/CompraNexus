@@ -72,3 +72,34 @@ necesita una cuenta real diferente o una contrapartida correctamente autorizada.
 
 Los tests ejercitan ese rechazo, pero **no sustituyen una prueba de extremo a extremo
 contra el WS real** con credenciales y cuentas autorizadas. No publique claves en Git.
+
+## Actualizacion manual de bases antiguas con CERO asientos
+
+La base de datos del segundo parcial puede contener la tabla antigua
+`AccountingEntries` sin `AccountingBatchId`, mientras `AccountingBatches` aun no existe.
+Si la tabla antigua contiene **cero filas**, existe un procedimiento controlado:
+
+1. Detener `api` y `frontend`; mantener `sqlserver` ejecutandose.
+2. Crear una copia de seguridad SQL Server con `BACKUP DATABASE ... WITH COPY_ONLY, CHECKSUM`,
+   exportarla **fuera** del volumen Docker y comprobarla.
+3. Confirmar `SELECT COUNT(*) FROM dbo.AccountingEntries` = **0**.
+4. Ejecutar manualmente `scripts/sql/002-upgrade-empty-accounting-entries.sql` en la base
+   `CompraNexus` con `sqlcmd -b` para detener el proceso ante errores.
+5. El script **no elimina tablas ni registros**: renombra la tabla vacia a
+   `AccountingEntries_Legacy_2026` y renombra sus restricciones para permitir
+   que `SchemaPatches` cree el esquema nuevo al arrancar la API.
+6. Levantar la API y verificar que las tablas `AccountingBatches` y
+   `AccountingEntries` nuevas existen, y que los totales de compras no cambiaron.
+
+**El script se niega a continuar** si encuentra asientos, una copia de la tabla
+ya archivada, un esquema parcial, tablas externas que referencien los asientos
+antiguos o una base de datos con nombre inesperado. Se puede ejecutar
+repetidamente una vez instalado el esquema nuevo.
+
+**No usar** este procedimiento si existen asientos historicos. Ese escenario
+exige una migracion distinta que preserve importes, relaciones y estados.
+No ejecute `docker compose down -v` bajo ninguna circunstancia.
+
+Las pruebas SQL Server se ejecutan en bases efimeras independientes y cubren:
+archivo de tabla vacia, creacion del nuevo esquema, preservacion de compras,
+repeticion segura y rechazo cuando existen asientos.
