@@ -7,7 +7,7 @@ import {
 import { api, errorMessage, moneyRD } from '../api';
 import { canApprove, canCancel, canReceive, isEditable, statusPillClass } from '../orderRules';
 import type {
-  AccountingPreview, AccountingSendResult, Order, ReceiveOrderResult, RemoteVerification,
+  AccountingPreview, AccountingSendResult, AccountingPreflight, Order, ReceiveOrderResult, RemoteVerification,
 } from '../types';
 
 type InspectorTab = 'payload' | 'response';
@@ -68,6 +68,7 @@ export function OrderDetail({
 
   const [order, setOrder] = useState<Order | null>(null);
   const [preview, setPreview] = useState<AccountingPreview | null>(null);
+  const [preflight, setPreflight] = useState<AccountingPreflight | null>(null);
   const [stockResult, setStockResult] = useState<ReceiveOrderResult | null>(null);
   const [verification, setVerification] = useState<RemoteVerification | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -86,6 +87,7 @@ export function OrderDetail({
     ]);
     setOrder(o);
     setPreview(p);
+    setPreflight(null);
     if (p.existingBatch?.status === 'Error' || p.existingBatch?.status === 'Rechazado'
         || p.existingBatch?.status === 'PorVerificar') {
       setInspectorOpen(true);
@@ -144,6 +146,14 @@ export function OrderDetail({
     }
   });
 
+  const handlePreflight = () => void runAction('preflight', async () => {
+    const result = await api<AccountingPreflight>('/accounting/preflight/' + orderId);
+    setPreflight(result);
+    setNotice(result.canSubmitToWs
+      ? 'Validación técnica satisfactoria. Revise las descripciones y autorizaciones de cuentas antes de enviar.'
+      : 'Comprobación completada: todavía existen bloqueos para transmitir al WS.');
+  });
+
   const handleVerifyRemote = (numeroAsiento: number) => void runAction('verify', async () => {
     const res = await api<RemoteVerification>('/accounting/verify/' + numeroAsiento);
     setVerification(res);
@@ -173,10 +183,10 @@ export function OrderDetail({
   const activeStepIndex = STEPS.indexOf(order.status as typeof STEPS[number]);
   const linesToRender = batch?.lines ?? preview?.lines ?? [];
   const payloadText = batch?.requestPayloadJson ?? preview?.payloadJson ?? '{}';
-  const guidance = stageGuidance(order, preview?.configured ?? false);
+  const guidance = stageGuidance(order, preview?.remotePostingEnabled ?? false);
 
   const sendButtonLabel = () => {
-    if (!preview?.configured) {
+    if (!preview?.remotePostingEnabled) {
       if (batch?.status === 'Pendiente') return 'Asiento local preparado';
       return busyAction === 'send' ? 'Preparando asiento local...' : 'Preparar asiento local';
     }
@@ -230,8 +240,13 @@ export function OrderDetail({
             <PackageCheck size={16}/> {busyAction === 'receive' ? 'Registrando recepción...' : 'Recibir mercancía (+Stock)'}
           </button>
         )}
+        {canAccount && order.status === 'Recibida' && preview?.configured && (
+          <button className="button secondary" disabled={!!busyAction} onClick={handlePreflight}>
+            <ShieldCheck size={15}/> {busyAction === 'preflight' ? 'Validando...' : 'Validar WS y cuentas (sin enviar)'}
+          </button>
+        )}
         {canAccount && order.status === 'Recibida' && batch?.status !== 'Enviado' && (
-          <button className="button" disabled={!!busyAction || !preview?.canSend || (!preview?.configured && batch?.status === 'Pendiente')} onClick={handleSendAccounting}>
+          <button className="button" disabled={!!busyAction || !preview?.canSend || (!preview?.remotePostingEnabled && batch?.status === 'Pendiente')} onClick={handleSendAccounting}>
             {batch?.status === 'Error' ? <RefreshCw size={15}/> : <Send size={15}/>} {sendButtonLabel()}
           </button>
         )}
@@ -248,6 +263,22 @@ export function OrderDetail({
         )}
       </div>
     </div>
+
+    {preflight && (
+      <section className="panel" role="status">
+        <h2>Diagnóstico contable de solo lectura</h2>
+        <p>Auxiliar #{preflight.auxiliarySystemId}: {preflight.auxiliarySystemName ?? 'No verificado'} · Catálogo {preflight.catalogReachable ? 'consultado' : 'no disponible'} · Envío real {preflight.remotePostingEnabled ? 'habilitado' : 'deshabilitado'}.</p>
+        {preflight.issues.map((issue, i) => <div className="alert error" key={i}>{issue}</div>)}
+        <div className="table-scroll"><table className="compact-table">
+          <thead><tr><th>Mov.</th><th>ID</th><th>Cuenta local</th><th>Cuenta WS</th><th>Validación</th></tr></thead>
+          <tbody>{preflight.accounts.map((item, i) => <tr key={i}>
+            <td>{item.movement}</td><td>{item.accountId}</td><td>{item.localLabel}</td>
+            <td>{item.remoteDescription ?? '—'}</td><td>{item.found ? 'Encontrada' : 'Sin validar'}</td>
+          </tr>)}</tbody>
+        </table></div>
+        {preflight.warnings.map((warning, i) => <p key={i}>{warning}</p>)}
+      </section>
+    )}
 
     {stockResult && (
       <div className="info-box ready" role="status">

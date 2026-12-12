@@ -33,6 +33,20 @@ public sealed class AccountingController(CompraNexusDbContext db, IAccountingGat
     public ActionResult<AccountingConfigStatusView> Config() => Ok(gateway.GetConfigStatus());
 
     [Authorize(Roles = "Administrador,Contabilidad")]
+    [HttpGet("preflight/{purchaseOrderId:int}")]
+    public async Task<ActionResult<AccountingPreflightView>> Preflight(int purchaseOrderId, CancellationToken ct)
+    {
+        try
+        {
+            return Ok(await gateway.PreflightAsync(purchaseOrderId, ct));
+        }
+        catch (KeyNotFoundException)
+        {
+            return NotFound();
+        }
+    }
+
+    [Authorize(Roles = "Administrador,Contabilidad")]
     [HttpGet("remote-catalog")]
     public async Task<ActionResult<RemoteCatalogView>> RemoteCatalog(CancellationToken ct) =>
         Ok(await gateway.FetchRemoteCatalogAsync(ct));
@@ -49,8 +63,8 @@ public sealed class AccountingController(CompraNexusDbContext db, IAccountingGat
     [HttpPost("batches/{id:int}/retry")]
     public async Task<ActionResult<AccountingSendResult>> RetryBatch(int id, CancellationToken ct)
     {
-        if (!gateway.Configured)
-            return BadRequest(new { message = "Configure Accounting:BaseUrl y Accounting:ApiKey primero." });
+        if (!gateway.RemotePostingEnabled)
+            return BadRequest(new { message = "Envío deshabilitado hasta validar las cuentas y habilitarlo en .env." });
         try
         {
             return Ok(await gateway.RetryBatchAsync(id, ct));
@@ -69,8 +83,8 @@ public sealed class AccountingController(CompraNexusDbContext db, IAccountingGat
     [HttpPost("retry")]
     public async Task<IActionResult> Retry(CancellationToken ct)
     {
-        if (!gateway.Configured)
-            return BadRequest(new { message = "Configure Accounting:BaseUrl y Accounting:ApiKey primero." });
+        if (!gateway.RemotePostingEnabled)
+            return BadRequest(new { message = "Envío deshabilitado hasta validar las cuentas y habilitarlo en .env." });
         var (sent, remaining, rejected) = await gateway.RetryPendingAsync(ct);
         return Ok(new { sent, remaining, rejected });
     }

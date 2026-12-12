@@ -114,7 +114,8 @@ public sealed record AccountingPreviewView(
     bool IsBalanced,
     string PayloadJson,
     List<AccountingLineView> Lines,
-    AccountingBatchView? ExistingBatch);
+    AccountingBatchView? ExistingBatch,
+    bool RemotePostingEnabled);
 
 public sealed record AccountingSendResult(
     AccountingBatchView Batch,

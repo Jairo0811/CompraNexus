@@ -88,7 +88,8 @@ public sealed class AccountingGateway : IAccountingGateway
                 existing.TotalDebit == existing.TotalCredit && existing.TotalDebit > 0,
                 existing.RequestPayloadJson ?? "{}",
                 existingView.Lines,
-                existingView);
+                existingView,
+                RemotePostingEnabled);
         }
 
         var draft = await BuildDraftAsync(order, ct);
@@ -111,7 +112,8 @@ public sealed class AccountingGateway : IAccountingGateway
             draft.Lines.Select((l, i) => new AccountingLineView(
                 i + 1, Guid.Empty, l.InventoryTypeId, l.InventoryTypeName, l.AccountId, l.AccountLabel,
                 l.Movement, l.Description, order.OrderDate, l.Amount, AccountingStatus.Pending, null, null)).ToList(),
-            existing is null ? null : ToBatchView(existing));
+            existing is null ? null : ToBatchView(existing),
+            RemotePostingEnabled);
     }
 
     /// <summary>Consulta los catálogos del WS por GET. No transmite asientos ni escribe en SQL.</summary>
