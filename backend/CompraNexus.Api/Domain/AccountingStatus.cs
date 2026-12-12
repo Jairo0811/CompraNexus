@@ -2,7 +2,7 @@ namespace CompraNexus.Api.Domain;
 
 /// <summary>
 /// Estados de un lote/asiento contable:
-/// Pendiente → Enviando → Enviado | Error (reintentable) | Rechazado (4xx; revisar configuración/datos).
+/// Pendiente → Enviando → Enviado | PorVerificar (respuesta ambigua, no reenviar) | Rechazado (4xx definitivo).
 /// </summary>
 public static class AccountingStatus
 {
@@ -11,7 +11,8 @@ public static class AccountingStatus
     public const string Sent = "Enviado";
     public const string Error = "Error";
     public const string Rejected = "Rechazado";
+    public const string RequiresReview = "PorVerificar";
 
     public static bool IsRetryable(string status, int attempts, int maxAttempts) =>
-        (status is Pending or Error) && attempts < maxAttempts;
+        status == Pending && attempts == 0 && maxAttempts > 0;
 }

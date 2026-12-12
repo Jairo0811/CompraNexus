@@ -45,7 +45,7 @@ export function Accounting() {
     setBusy('retryAll'); setError(''); setNotice('');
     try {
       const result = await api<{ sent: number; remaining: number; rejected: number }>('/accounting/retry', { method: 'POST' });
-      setNotice(`Reintento completado. Enviados: ${result.sent} · Pendientes/Error: ${result.remaining} · Rechazados: ${result.rejected}.`);
+      setNotice(`Envío de lotes pendientes sin intentos previos: ${result.sent} confirmados · ${result.remaining} pendientes · ${result.rejected} rechazados. Los resultados inciertos requieren conciliación manual.`);
       await load();
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(null); }
@@ -83,7 +83,7 @@ export function Accounting() {
       setVerification(res);
       setInspectTab('response');
       if (res.connected) {
-        setNotice(`WS Contabilidad confirmó ${res.entries.length} movimiento(s) para el asiento #${numeroAsiento}.`);
+        setNotice(`El WS devolvió ${res.entries.length} movimiento(s) del asiento #${numeroAsiento}. Esta consulta no concilia automáticamente el lote.`);
       } else {
         setError(res.errorMessage ?? 'No se pudo verificar el asiento remoto.');
       }
@@ -220,14 +220,16 @@ export function Accounting() {
                       onClick={() => { setInspecting(b); setInspectTab('lines'); setVerification(null); }}>
                       <Eye size={16}/>
                     </button>
-                    {configured && b.status !== 'Enviado' && (
+                    {configured && (b.status === 'Pendiente' || b.status === 'Rechazado')
+                      && b.attempts < (config?.maxAttempts ?? 5) && (
                       <button className="icon-button" title="Reenviar lote" disabled={!!busy}
                         aria-label={'Reintentar ' + b.purchaseOrderNumber}
                         onClick={() => void retryOne(b)}>
                         <RefreshCw size={16}/>
                       </button>
                     )}
-                    {configured && b.status === 'Enviado' && b.externalEntryNumber && (
+                    {configured && (b.status === 'Enviado' || b.status === 'PorVerificar')
+                      && b.externalEntryNumber && (
                       <button className="icon-button" title="Verificar en WS Contabilidad" disabled={!!busy}
                         aria-label={'Verificar ' + b.purchaseOrderNumber}
                         onClick={() => { setInspecting(b); void verifyRemote(b.externalEntryNumber!); }}>

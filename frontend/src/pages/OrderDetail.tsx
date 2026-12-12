@@ -86,7 +86,8 @@ export function OrderDetail({
     ]);
     setOrder(o);
     setPreview(p);
-    if (p.existingBatch?.status === 'Error' || p.existingBatch?.status === 'Rechazado') {
+    if (p.existingBatch?.status === 'Error' || p.existingBatch?.status === 'Rechazado'
+        || p.existingBatch?.status === 'PorVerificar') {
       setInspectorOpen(true);
       setInspectorTab('response');
     }
@@ -136,7 +137,8 @@ export function OrderDetail({
   const handleSendAccounting = () => void runAction('send', async () => {
     const res = await api<AccountingSendResult>('/purchase-orders/' + orderId + '/accounting', { method: 'POST' });
     setNotice(res.message);
-    if (res.batch.status === 'Error' || res.batch.status === 'Rechazado') {
+    if (res.batch.status === 'Error' || res.batch.status === 'Rechazado'
+        || res.batch.status === 'PorVerificar') {
       setInspectorOpen(true);
       setInspectorTab('response');
     }
@@ -148,7 +150,7 @@ export function OrderDetail({
     setInspectorOpen(true);
     setInspectorTab('response');
     if (res.connected) {
-      setNotice(`Verificación remota completada: ${res.entries.length} movimiento(s) confirmados en WS Contabilidad para el asiento #${numeroAsiento}.`);
+      setNotice(`Consulta remota completada: el WS devolvió ${res.entries.length} movimiento(s) del asiento #${numeroAsiento}. Compare los importes antes de cualquier decisión.`);
     } else {
       setError(res.errorMessage ?? 'No se pudo verificar el asiento en el WS externo.');
     }
@@ -174,10 +176,13 @@ export function OrderDetail({
   const guidance = stageGuidance(order, preview?.configured ?? false);
 
   const sendButtonLabel = () => {
+    if (!preview?.configured) {
+      if (batch?.status === 'Pendiente') return 'Asiento local preparado';
+      return busyAction === 'send' ? 'Preparando asiento local...' : 'Preparar asiento local';
+    }
     if (busyAction === 'send') return 'Transmitiendo al WS...';
-    if (batch?.status === 'Error') return 'Reintentar envío a Contabilidad';
-    if (batch?.status === 'Rechazado') return 'Reenviar con configuración actual';
-    return 'Contabilizar en WS';
+    if (batch?.status === 'Rechazado') return 'Reintentar tras corregir el rechazo';
+    return 'Enviar a Contabilidad';
   };
 
   return <>
@@ -226,11 +231,12 @@ export function OrderDetail({
           </button>
         )}
         {canAccount && order.status === 'Recibida' && batch?.status !== 'Enviado' && (
-          <button className="button" disabled={!!busyAction || !preview?.canSend} onClick={handleSendAccounting}>
+          <button className="button" disabled={!!busyAction || !preview?.canSend || (!preview?.configured && batch?.status === 'Pendiente')} onClick={handleSendAccounting}>
             {batch?.status === 'Error' ? <RefreshCw size={15}/> : <Send size={15}/>} {sendButtonLabel()}
           </button>
         )}
-        {canAccount && batch?.status === 'Enviado' && batch.externalEntryNumber && (
+        {canAccount && (batch?.status === 'Enviado' || batch?.status === 'PorVerificar')
+          && batch.externalEntryNumber && (
           <button
             className="button secondary"
             disabled={!!busyAction}

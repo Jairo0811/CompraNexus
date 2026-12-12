@@ -103,3 +103,27 @@ No ejecute `docker compose down -v` bajo ninguna circunstancia.
 Las pruebas SQL Server se ejecutan en bases efimeras independientes y cubren:
 archivo de tabla vacia, creacion del nuevo esquema, preservacion de compras,
 repeticion segura y rechazo cuando existen asientos.
+
+## Seguridad de reintentos y confirmaciones (revisión diciembre 2026)
+
+**Solo HTTP 201 con `numeroAsiento > 0`, número de movimientos coincidente y totales DB/CR
+idénticos al lote habilita el cambio a `Enviado` y el estado de orden `Contabilizada`.**
+Una respuesta 2xx diferente de 201, un 201 incompleto, un timeout, un error de red,
+HTTP 408/429 o HTTP 5xx se clasifica como **`PorVerificar`**, porque el WS podría
+haber recibido y procesado la solicitud antes de perderse la confirmación.
+
+**No se reenvían lotes `PorVerificar`, `Enviando` ni `Error` de versiones previas**;
+una operación local `Pendiente` con intentos anteriores también queda bloqueada.
+El contrato del proveedor no ofrece clave de idempotencia ni consulta por
+referencia/orden; por eso no es posible conciliar automáticamente sin riesgo de
+duplicación. Revisar los registros y comprobar el asiento con el equipo externo
+antes de cualquier acción correctiva (no modificar el estado directamente en SQL).
+
+Los rechazos definitivos HTTP 4xx (excepto 408/429) se registran como
+`Rechazado`; se pueden reintentar manualmente **tras corregir los datos y dentro
+de `MaxAttempts`**, que ya no se reinicia. El envío masivo solo selecciona
+`Pendiente` con **cero intentos**, nunca estados ambiguos o rechazados.
+
+En modo local sin URL/clave se permite **Preparar asiento local** y conservar el
+lote `Pendiente` sin emitir petición externa. Ese registro no prueba una
+contabilización en el WS.

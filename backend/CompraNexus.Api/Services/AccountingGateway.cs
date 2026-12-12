@@ -126,7 +126,7 @@ public sealed class AccountingGateway : IAccountingGateway
                 .FirstOrDefaultAsync(b => b.PurchaseOrderId == purchaseOrderId, ct);
 
             // Idempotencia estricta: nunca reenviar un asiento ya confirmado por Contabilidad.
-            if (batch is not null && (batch.Status == AccountingStatus.Sent || batch.ExternalEntryNumber.HasValue))
+            if (batch is not null && batch.Status == AccountingStatus.Sent)
             {
                 return new AccountingSendResult(
                     ToBatchView(batch),
@@ -135,8 +135,19 @@ public sealed class AccountingGateway : IAccountingGateway
                     $"El asiento de la orden {order.Number} ya fue enviado (Asiento externo #{batch.ExternalEntryNumber}).");
             }
 
-            if (batch is not null && batch.Status == AccountingStatus.Sending)
-                throw new InvalidOperationException("El asiento ya se encuentra en proceso de envío.");
+            // Un timeout, 5xx, desconexión o recepción 2xx inválida pueden haberse
+            // registrado remotamente. Sin clave de idempotencia/verificación por referencia
+            // en el contrato externo, NO es seguro reintentar a ciegas.
+            if (batch is not null && (
+                batch.Status is AccountingStatus.Sending or AccountingStatus.RequiresReview or AccountingStatus.Error
+                || (batch.Status == AccountingStatus.Pending && batch.Attempts > 0)
+                || batch.ExternalEntryNumber is > 0))
+                throw new InvalidOperationException(
+                    "Resultado contable sin confirmación segura. Requiere conciliación manual con Contabilidad antes de cualquier nuevo envío; no se reenviará automáticamente.");
+
+            if (batch is not null && batch.Attempts >= _options.MaxAttempts)
+                throw new InvalidOperationException(
+                    $"Se alcanzó el límite de {_options.MaxAttempts} intentos de envío para este lote. No se harán más intentos.");
 
             if (!OrderRules.CanAccount(order.Status))
                 throw new InvalidOperationException(
@@ -172,14 +183,13 @@ public sealed class AccountingGateway : IAccountingGateway
                         "El lote contable ya había sido registrado por otra solicitud.");
                 }
             }
-            else if (batch.Status is AccountingStatus.Pending or AccountingStatus.Rejected or AccountingStatus.Error)
+            else if (batch.Status is AccountingStatus.Pending or AccountingStatus.Rejected)
             {
                 // Actualiza cuentas/payload vigentes antes de reintentar un lote no confirmado.
                 RefreshBatchFromDraft(batch, order, draft);
                 if (batch.Status == AccountingStatus.Rejected)
                 {
                     batch.Status = AccountingStatus.Pending;
-                    batch.Attempts = 0;
                 }
                 await _db.SaveChangesAsync(ct);
             }
@@ -219,7 +229,7 @@ public sealed class AccountingGateway : IAccountingGateway
             throw new InvalidOperationException("Configure Accounting:BaseUrl y Accounting:ApiKey primero.");
 
         var retryIds = await _db.AccountingBatches.AsNoTracking()
-            .Where(b => b.Status == AccountingStatus.Pending || b.Status == AccountingStatus.Error)
+            .Where(b => b.Status == AccountingStatus.Pending && b.Attempts == 0)
             .OrderBy(b => b.Id)
             .Select(b => b.PurchaseOrderId)
             .ToListAsync(ct);
@@ -345,59 +355,78 @@ public sealed class AccountingGateway : IAccountingGateway
             batch.HttpStatusCode = statusCode;
             batch.ResponsePayloadJson = FormatJsonOrRaw(rawBody);
 
-            if (res.IsSuccessStatusCode)
+            if (statusCode == 201)
             {
                 LoteRegistradoDto? registered = null;
                 try { registered = JsonSerializer.Deserialize<LoteRegistradoDto>(rawBody, WireJson); }
-                catch (JsonException) { /* Respuesta 2xx sin cuerpo estándar */ }
+                catch (JsonException) { /* Respuesta sin comprobante interpretable: conciliación manual */ }
 
-                batch.ExternalEntryNumber = registered?.NumeroAsiento;
-                batch.Status = AccountingStatus.Sent;
-                batch.SentAtUtc = DateTimeOffset.UtcNow;
-                batch.ErrorMessage = null;
+                // La especificación OpenAPI confirma HTTP 201 + numeroAsiento + totales.
+                // No confundir un 2xx de un proxy o un cuerpo incompleto con confirmación.
+                if (registered is { NumeroAsiento: > 0 }
+                    && registered.Cantidad == batch.Entries.Count
+                    && registered.TotalDebitos == batch.TotalDebit
+                    && registered.TotalCreditos == batch.TotalCredit)
+                {
+                    batch.ExternalEntryNumber = registered.NumeroAsiento;
+                    batch.Status = AccountingStatus.Sent;
+                    batch.SentAtUtc = DateTimeOffset.UtcNow;
+                    batch.ErrorMessage = null;
 
-                ApplyRegisteredEntries(batch, registered?.Entradas);
-
-                order.Status = OrderRules.Accounted;
-                order.AccountedAtUtc = batch.SentAtUtc;
+                    ApplyRegisteredEntries(batch, registered.Entradas);
+                    order.Status = OrderRules.Accounted;
+                    order.AccountedAtUtc = batch.SentAtUtc;
+                }
+                else
+                {
+                    // El WS pudo registrar el asiento aun con una respuesta defectuosa.
+                    batch.ExternalEntryNumber = registered is { NumeroAsiento: > 0 }
+                        ? registered.NumeroAsiento : null;
+                    MarkForReview(batch,
+                        "HTTP 201 sin comprobante contable válido (número, cantidad o totales). Verifique con Contabilidad antes de reenviar.");
+                }
             }
             else if (statusCode is >= 400 and < 500 and not 408 and not 429)
             {
+                // El contrato indica rechazo definitivo con 4xx distintos de 408/429.
                 batch.Status = AccountingStatus.Rejected;
                 batch.ErrorMessage = Truncate(ParseErrorMessage(statusCode, rawBody), 1900);
                 foreach (var entry in batch.Entries) entry.Status = AccountingStatus.Rejected;
             }
             else
             {
-                batch.Status = AccountingStatus.Error;
-                batch.ErrorMessage = Truncate(ParseErrorMessage(statusCode, rawBody), 1900);
-                foreach (var entry in batch.Entries) entry.Status = AccountingStatus.Error;
+                MarkForReview(batch,
+                    $"HTTP {statusCode} con resultado de registro incierto. Consulte Contabilidad antes de reenviar; no se permiten reintentos automáticos.");
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            batch.Status = AccountingStatus.Error;
-            batch.ErrorMessage = "Operación cancelada por el cliente.";
-            foreach (var entry in batch.Entries) entry.Status = AccountingStatus.Error;
+            MarkForReview(batch,
+                "Solicitud cancelada antes de recibir confirmación. El WS podría haber registrado el asiento; requiere conciliación manual.");
             await _db.SaveChangesAsync(CancellationToken.None);
             throw;
         }
         catch (TaskCanceledException)
         {
             batch.HttpStatusCode = null;
-            batch.Status = AccountingStatus.Error;
-            batch.ErrorMessage = $"Timeout tras {_options.TimeoutSeconds}s esperando respuesta del WS de Contabilidad (posible cold start en Azure). Puede reintentar.";
-            foreach (var entry in batch.Entries) entry.Status = AccountingStatus.Error;
+            MarkForReview(batch,
+                $"Timeout tras {_options.TimeoutSeconds}s esperando respuesta del WS de Contabilidad. El envío pudo completarse: verificar con el proveedor antes de reenviar.");
         }
         catch (Exception ex)
         {
             batch.HttpStatusCode = null;
-            batch.Status = AccountingStatus.Error;
-            batch.ErrorMessage = Truncate($"Error de comunicación con WS Contabilidad: {ex.Message}", 1900);
-            foreach (var entry in batch.Entries) entry.Status = AccountingStatus.Error;
+            MarkForReview(batch,
+                $"Resultado incierto tras error de comunicación con WS Contabilidad: {ex.Message}. Requiere conciliación manual antes de reenviar.");
         }
 
         await _db.SaveChangesAsync(ct);
+    }
+
+    private static void MarkForReview(AccountingBatch batch, string reason)
+    {
+        batch.Status = AccountingStatus.RequiresReview;
+        batch.ErrorMessage = Truncate(reason, 1900);
+        foreach (var entry in batch.Entries) entry.Status = AccountingStatus.RequiresReview;
     }
 
     private static void ApplyRegisteredEntries(AccountingBatch batch, List<EntradaPublicaDto>? remoteEntries)
@@ -524,8 +553,13 @@ public sealed class AccountingGateway : IAccountingGateway
     {
         if (existing is not null && existing.Status == AccountingStatus.Sent)
             return (false, $"Ya contabilizada con asiento externo #{existing.ExternalEntryNumber}.");
-        if (existing is not null && existing.Status == AccountingStatus.Sending)
-            return (false, "Envío en curso.");
+        if (existing is not null && (
+            existing.Status is AccountingStatus.Sending or AccountingStatus.RequiresReview or AccountingStatus.Error
+            || (existing.Status == AccountingStatus.Pending && existing.Attempts > 0)
+            || existing.ExternalEntryNumber is > 0))
+            return (false, "El resultado del envío requiere conciliación manual con Contabilidad. No reenviar por riesgo de duplicados.");
+        if (existing is not null && existing.Attempts >= _options.MaxAttempts)
+            return (false, $"Se alcanzó el límite de {_options.MaxAttempts} intentos para este lote.");
         if (!OrderRules.CanAccount(order.Status))
             return (false, $"La orden debe estar en estado {OrderRules.Received} para enviarse a Contabilidad (estado actual: {order.Status}).");
         if (draft.Lines.Any(l => l.Movement == "DB" && l.AccountId == _options.AccountsPayableAccountId))
@@ -623,7 +657,8 @@ public sealed class AccountingGateway : IAccountingGateway
     {
         AccountingStatus.Sent => $"Asiento registrado exitosamente en Contabilidad (HTTP {batch.HttpStatusCode}, Asiento #{batch.ExternalEntryNumber}).",
         AccountingStatus.Rejected => $"Contabilidad rechazó el asiento (HTTP {batch.HttpStatusCode}): {batch.ErrorMessage}",
-        AccountingStatus.Error => $"No se pudo completar el envío: {batch.ErrorMessage}",
+        AccountingStatus.RequiresReview => $"Conciliación manual requerida; no reenviar: {batch.ErrorMessage}",
+        AccountingStatus.Error => $"Estado de error heredado: conciliar con Contabilidad antes de reenviar. {batch.ErrorMessage}",
         _ => "Lote contable guardado en estado Pendiente."
     };
 

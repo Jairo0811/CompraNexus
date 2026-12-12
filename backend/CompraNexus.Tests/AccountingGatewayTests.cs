@@ -117,37 +117,132 @@ public class AccountingGatewayTests
     }
 
     [Fact]
-    public async Task SendOrder_ServerError_CanBeRetriedUntilSuccess()
+    public async Task SendOrder_ServerError_RequiresReviewAndForbidsBlindRetry()
     {
-        var successBody = """{"mensaje":"OK","numeroAsiento":91,"cantidad":2,"totalDebitos":150.50,"totalCreditos":150.50,"entradas":[]}""";
-        var handler = new FakeAccountingHandler((_, call) =>
-            call == 1
-                ? new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("error temporal") }
-                : new HttpResponseMessage(HttpStatusCode.Created) { Content = new StringContent(successBody, Encoding.UTF8, "application/json") });
+        var handler = FakeAccountingHandler.Always(HttpStatusCode.InternalServerError, "error temporal");
         var a = await ArrangeAsync(handler);
 
         var first = await a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None);
-        Assert.Equal(AccountingStatus.Error, first.Batch.Status);
+
+        Assert.Equal(AccountingStatus.RequiresReview, first.Batch.Status);
         Assert.Equal(500, first.Batch.HttpStatusCode);
         Assert.Equal(1, first.Batch.Attempts);
-
-        var retry = await a.Gateway.RetryBatchAsync(first.Batch.Id, CancellationToken.None);
-        Assert.Equal(AccountingStatus.Sent, retry.Batch.Status);
-        Assert.Equal(91, retry.Batch.ExternalEntryNumber);
-        Assert.Equal(2, retry.Batch.Attempts);
-        Assert.Equal(2, handler.Calls);
+        Assert.Null(first.Batch.ExternalEntryNumber);
+        Assert.Equal(OrderRules.Received, a.Db.PurchaseOrders.Single().Status);
+        Assert.False((await a.Gateway.BuildPreviewAsync(a.Order.Id, CancellationToken.None)).CanSend);
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => a.Gateway.RetryBatchAsync(first.Batch.Id, CancellationToken.None));
+        var massRetry = await a.Gateway.RetryPendingAsync(CancellationToken.None);
+        Assert.Equal(0, massRetry.Sent);
+        Assert.Equal(1, handler.Calls);
     }
 
     [Fact]
-    public async Task SendOrder_Timeout_MarksErrorWithHelpfulAzureColdStartMessage()
+    public async Task SendOrder_Timeout_RequiresReviewAndNeverRetries()
     {
-        var a = await ArrangeAsync(FakeAccountingHandler.Timeout());
+        var handler = FakeAccountingHandler.Timeout();
+        var a = await ArrangeAsync(handler);
 
         var result = await a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None);
 
-        Assert.Equal(AccountingStatus.Error, result.Batch.Status);
+        Assert.Equal(AccountingStatus.RequiresReview, result.Batch.Status);
         Assert.Null(result.Batch.HttpStatusCode);
         Assert.Contains("Timeout", result.Batch.ErrorMessage);
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None));
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, "{}")]
+    [InlineData(HttpStatusCode.Accepted, """{"numeroAsiento":75}""")]
+    [InlineData(HttpStatusCode.Created, "{}")]
+    [InlineData(HttpStatusCode.Created, """{"numeroAsiento":0,"cantidad":2,"totalDebitos":150.50,"totalCreditos":150.50}""")]
+    [InlineData(HttpStatusCode.Created, """{"numeroAsiento":77,"cantidad":2,"totalDebitos":140.50,"totalCreditos":140.50}""")]
+    [InlineData(HttpStatusCode.Created, """{"numeroAsiento":77,"cantidad":1,"totalDebitos":150.50,"totalCreditos":150.50}""")]
+    public async Task SendOrder_UnverifiedSuccess_DoesNotMarkOrderAccountedOrRetry(
+        HttpStatusCode responseCode, string responseBody)
+    {
+        var handler = FakeAccountingHandler.Always(responseCode, responseBody);
+        var a = await ArrangeAsync(handler);
+        var result = await a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None);
+
+        Assert.Equal(AccountingStatus.RequiresReview, result.Batch.Status);
+        Assert.Equal(OrderRules.Received, a.Db.PurchaseOrders.Single().Status);
+        Assert.Null(a.Db.PurchaseOrders.Single().AccountedAtUtc);
+        Assert.Equal(1, handler.Calls);
+        Assert.False((await a.Gateway.BuildPreviewAsync(a.Order.Id, CancellationToken.None)).CanSend);
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None));
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.RequestTimeout)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    [InlineData(HttpStatusCode.BadGateway)]
+    public async Task SendOrder_AmbiguousHttpStatus_RequiresManualReview(HttpStatusCode code)
+    {
+        var handler = FakeAccountingHandler.Always(code);
+        var a = await ArrangeAsync(handler);
+        var result = await a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None);
+        Assert.Equal(AccountingStatus.RequiresReview, result.Batch.Status);
+        Assert.Equal(OrderRules.Received, a.Db.PurchaseOrders.Single().Status);
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
+    public async Task SendOrder_RejectedResponse_RetriesOnlyWithinMaxAttempts()
+    {
+        var handler = FakeAccountingHandler.Always(HttpStatusCode.BadRequest, """{"mensaje":"Cuenta inválida"}""");
+        var a = await ArrangeAsync(handler, maxAttempts: "2");
+
+        var first = await a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None);
+        Assert.Equal(AccountingStatus.Rejected, first.Batch.Status);
+        Assert.Equal(1, first.Batch.Attempts);
+
+        var retry = await a.Gateway.RetryBatchAsync(first.Batch.Id, CancellationToken.None);
+        Assert.Equal(AccountingStatus.Rejected, retry.Batch.Status);
+        Assert.Equal(2, retry.Batch.Attempts);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => a.Gateway.RetryBatchAsync(first.Batch.Id, CancellationToken.None));
+        Assert.Equal(2, handler.Calls);
+        Assert.False((await a.Gateway.BuildPreviewAsync(a.Order.Id, CancellationToken.None)).CanSend);
+    }
+
+    [Fact]
+    public async Task SendOrder_LegacyErrorBatch_RequiresManualReviewBeforeRetry()
+    {
+        var handler = FakeAccountingHandler.CreatedBatch();
+        var a = await ArrangeAsync(handler);
+        a.Db.AccountingBatches.Add(new AccountingBatch
+        {
+            PurchaseOrderId = a.Order.Id,
+            Status = AccountingStatus.Error,
+            Attempts = 1,
+            Description = "Resultado externo anterior sin confirmar",
+        });
+        await a.Db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None));
+        Assert.Equal(0, handler.Calls);
+        Assert.False((await a.Gateway.BuildPreviewAsync(a.Order.Id, CancellationToken.None)).CanSend);
+    }
+
+    [Fact]
+    public async Task SendOrder_Unconfigured_PreparesLocalBatchWithoutCallingWs()
+    {
+        var handler = FakeAccountingHandler.CreatedBatch();
+        var a = await ArrangeAsync(handler, configured: false);
+
+        var result = await a.Gateway.SendOrderAsync(a.Order.Id, CancellationToken.None);
+
+        Assert.Equal(AccountingStatus.Pending, result.Batch.Status);
+        Assert.Equal(0, result.Batch.Attempts);
+        Assert.Equal(0, handler.Calls);
+        Assert.Equal(OrderRules.Received, a.Db.PurchaseOrders.Single().Status);
     }
 
     [Fact]
