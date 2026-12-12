@@ -73,7 +73,13 @@ set -eu
 export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
 /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d master -h -1 -W -Q "SELECT 'CONEXION_OK';"
 '@
-    $result = ($sqlCheck | & docker compose exec -T sqlserver bash -s) -join [Environment]::NewLine
+    # Windows PowerShell 5.1 puede introducir CRLF al enviar texto a stdin.
+    # Con bash -s, esos CR pueden alterar set -eu e incluso SQLCMDPASSWORD,
+    # provocando errores falsos de autenticacion. Enviamos solamente un script
+    # codificado (NO contiene la clave) y lo ejecutamos con saltos LF.
+    $unixScript = $sqlCheck.Replace("`r`n", "`n").Replace("`r", "`n")
+    $encodedScript = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($unixScript))
+    $result = (& docker compose exec -T sqlserver bash -lc "echo $encodedScript | base64 -d | bash") -join [Environment]::NewLine
     if ($LASTEXITCODE -ne 0 -or $result -notmatch 'CONEXION_OK') {
         throw 'SQL Server no acepta la clave sa del contenedor. No modifique .env a ciegas.'
     }
