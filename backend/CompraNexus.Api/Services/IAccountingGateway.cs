@@ -8,6 +8,8 @@ namespace CompraNexus.Api.Services;
 public interface IAccountingGateway
 {
     bool Configured { get; }
+    bool RemotePostingEnabled { get; }
+    Task<AccountingPreflightView> PreflightAsync(int purchaseOrderId, CancellationToken ct);
     AccountingConfigStatusView GetConfigStatus();
     Task<AccountingPreviewView> BuildPreviewAsync(int purchaseOrderId, CancellationToken ct);
     Task<AccountingSendResult> SendOrderAsync(int purchaseOrderId, CancellationToken ct);
