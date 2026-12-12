@@ -39,7 +39,7 @@ function stageGuidance(order: Order, configured: boolean): { title: string; deta
         title: 'Mercancía recibida en inventario · Lista para contabilizar',
         detail: configured
           ? 'Transmite el asiento de partida doble (DB = CR) al servicio externo WS Contabilidad.'
-          : 'El WS externo no tiene URL/API Key configuradas en .env; revisa el comprobante preparado abajo.',
+          : 'El envío externo todavía está deshabilitado: revisa el comprobante local y valida el catálogo de cuentas antes de habilitarlo.',
       };
     case 'Contabilizada':
       return {
@@ -87,7 +87,6 @@ export function OrderDetail({
     ]);
     setOrder(o);
     setPreview(p);
-    setPreflight(null);
     if (p.existingBatch?.status === 'Error' || p.existingBatch?.status === 'Rechazado'
         || p.existingBatch?.status === 'PorVerificar') {
       setInspectorOpen(true);
@@ -96,6 +95,7 @@ export function OrderDetail({
   }, [orderId]);
 
   useEffect(() => {
+    setPreflight(null);
     setLoading(true);
     void load()
       .catch(e => setError(errorMessage(e)))

@@ -560,6 +560,28 @@ Si aparece `51042`, revisar primero el esquema contable y los respaldos,
 
 ---
 
+### 🔍 Preflight seguro de integración con Contabilidad
+
+Antes de realizar un asiento remoto, se puede usar **«Validar WS y cuentas (sin enviar)»**
+desde una orden recibida (roles Administrador/Contabilidad). Esta función solo consulta
+las cuentas y el sistema auxiliar usando `GET`; **no registra movimientos**.
+
+Se agregó `GET /api/accounting/preflight/{purchaseOrderId}` que muestra coincidencias
+de los IDs de cuentas, la descripción devuelta por Contabilidad y posibles bloqueos.
+Si una cuenta o auxiliar no existe en el catálogo remoto, el envío se bloquea antes de
+hacer cualquier `POST`.
+
+La nueva variable `ACCOUNTING_ENABLE_REMOTE_POSTING` tiene valor **`false` por defecto**:
+configurar la URL y la clave no autoriza automáticamente el envío. Activarla exige
+primero confirmar el catálogo de cuentas, los permisos y la contraparte de Cuentas por
+Pagar con el equipo externo. Incluso habilitado, el backend repite el preflight
+inmediatamente antes de enviar.
+
+**Importante:** `origen=DB/CR` del catálogo indica el movimiento que incrementa el
+balance, **no** certifica permisos de movimiento. No se presupone que la cuenta ID 6
+sea correcta por aparecer en el WS. No se realizaron envíos reales durante el
+desarrollo de esta fase.
+
 ## ☁️ Estado del despliegue final
 
 Docker Compose ya permite levantar localmente SQL Server, API y frontend. Sin embargo, para considerar cumplido el examen final todavía faltan:
