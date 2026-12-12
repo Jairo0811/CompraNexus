@@ -89,6 +89,103 @@ public class SqlServerIntegrationTests : SqlServerTestBase
         Assert.Equal(1, legacyColumns);
     }
 
+    private static async Task CreateLegacyAccountingTableAsync(CompraNexusDbContext db)
+    {
+        // Only this disposable per-test database is ever modified.
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE dbo.AccountingEntries");
+        // EnsureCreated builds the NEW model, so remove the empty batch table as
+        // well to reproduce the actual second-partial legacy state (no batches).
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE dbo.AccountingBatches");
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE dbo.AccountingEntries
+            (
+                Id int IDENTITY(1,1) NOT NULL CONSTRAINT PK_AccountingEntries PRIMARY KEY,
+                PurchaseOrderId int NOT NULL,
+                JournalId uniqueidentifier NOT NULL,
+                Description nvarchar(255) NOT NULL,
+                InventoryTypeId nvarchar(40) NOT NULL,
+                Account nvarchar(40) NOT NULL,
+                Movement nvarchar(2) NOT NULL,
+                EntryDate date NOT NULL,
+                Amount decimal(18,2) NOT NULL,
+                Status nvarchar(20) NOT NULL,
+                Attempts int NOT NULL,
+                Response nvarchar(2000) NULL,
+                CONSTRAINT FK_AccountingEntries_PurchaseOrders_PurchaseOrderId
+                    FOREIGN KEY (PurchaseOrderId) REFERENCES dbo.PurchaseOrders(Id)
+            );
+            """);
+    }
+
+    private static string EmptyLegacyUpgradeSql() =>
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory,
+            "SqlMigrations", "002-upgrade-empty-accounting-entries.sql"));
+
+    [SqlServerFact]
+    public async Task EmptyLegacyAccountingUpgrade_ArchivesEmptyTableAndKeepsAllPurchases()
+    {
+        await using var db = NewDb();
+        var seed = await SeedAsync(db);
+        var order = await AddOrderAsync(db, seed, "OC-KEEP-LEGACY", OrderRules.Draft, 2, 100m);
+        var beforeSuppliers = await db.Suppliers.CountAsync();
+        var beforeArticles = await db.Articles.CountAsync();
+        var beforeOrders = await db.PurchaseOrders.CountAsync();
+
+        await CreateLegacyAccountingTableAsync(db);
+        await db.Database.ExecuteSqlRawAsync(EmptyLegacyUpgradeSql());
+
+        Assert.Equal(1, await db.Database.SqlQueryRaw<int>(
+            "SELECT CASE WHEN OBJECT_ID(N'dbo.AccountingEntries_Legacy_2026', N'U') IS NOT NULL THEN 1 ELSE 0 END AS [Value]").SingleAsync());
+        Assert.Equal(0, await db.Database.SqlQueryRaw<int>(
+            "SELECT COUNT(*) AS [Value] FROM dbo.AccountingEntries_Legacy_2026").SingleAsync());
+        Assert.Equal(0, await db.Database.SqlQueryRaw<int>(
+            "SELECT CASE WHEN OBJECT_ID(N'dbo.AccountingEntries', N'U') IS NOT NULL THEN 1 ELSE 0 END AS [Value]").SingleAsync());
+
+        await SchemaPatches.ApplyAsync(db, NullLogger.Instance);
+        Assert.Equal(1, await db.Database.SqlQueryRaw<int>(
+            "SELECT CASE WHEN COL_LENGTH(N'dbo.AccountingEntries', N'AccountingBatchId') IS NOT NULL THEN 1 ELSE 0 END AS [Value]").SingleAsync());
+        Assert.Equal(1, await db.Database.SqlQueryRaw<int>(
+            "SELECT CASE WHEN OBJECT_ID(N'dbo.AccountingBatches', N'U') IS NOT NULL THEN 1 ELSE 0 END AS [Value]").SingleAsync());
+
+        // Check both directions: business records unchanged, new accounting usable.
+        Assert.Equal(beforeSuppliers, await db.Suppliers.CountAsync());
+        Assert.Equal(beforeArticles, await db.Articles.CountAsync());
+        Assert.Equal(beforeOrders, await db.PurchaseOrders.CountAsync());
+        Assert.Equal(order.Number, (await db.PurchaseOrders.SingleAsync()).Number);
+        Assert.Equal(0, await db.AccountingEntries.CountAsync());
+        Assert.Equal(0, await db.AccountingBatches.CountAsync());
+
+        // Idempotent re-execution on the same database, with new schema present.
+        await db.Database.ExecuteSqlRawAsync(EmptyLegacyUpgradeSql());
+        await SchemaPatches.ApplyAsync(db, NullLogger.Instance);
+    }
+
+    [SqlServerFact]
+    public async Task EmptyLegacyAccountingUpgrade_RefusesNonemptyTableAndPreservesRows()
+    {
+        await using var db = NewDb();
+        var order = await AddOrderAsync(db, await SeedAsync(db),
+            "OC-EXISTING-ENTRY", OrderRules.Draft, 1, 25m);
+        await CreateLegacyAccountingTableAsync(db);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO dbo.AccountingEntries
+                (PurchaseOrderId, JournalId, Description, InventoryTypeId,
+                 Account, Movement, EntryDate, Amount, Status, Attempts)
+            VALUES ({order.Id}, {Guid.NewGuid()}, N'Asiento historico', N'Inventario',
+                    N'80', N'DB', '2026-12-08', 475.25, N'Pendiente', 0)
+            """);
+
+        var ex = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(
+            () => db.Database.ExecuteSqlRawAsync(EmptyLegacyUpgradeSql()));
+        Assert.Equal(51051, ex.Number);
+        Assert.Equal(1, await db.Database.SqlQueryRaw<int>(
+            "SELECT COUNT(*) AS [Value] FROM dbo.AccountingEntries").SingleAsync());
+        Assert.Equal(475.25m, await db.Database.SqlQueryRaw<decimal>(
+            "SELECT SUM(Amount) AS [Value] FROM dbo.AccountingEntries").SingleAsync());
+        Assert.Equal(0, await db.Database.SqlQueryRaw<int>(
+            "SELECT CASE WHEN OBJECT_ID(N'dbo.AccountingEntries_Legacy_2026', N'U') IS NOT NULL THEN 1 ELSE 0 END AS [Value]").SingleAsync());
+    }
+
     [SqlServerFact]
     public async Task SendOrder_UnderConcurrency_CreatesExactlyOneBatch()
     {

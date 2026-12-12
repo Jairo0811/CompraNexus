@@ -14,5 +14,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../CompraNexus.Api/CompraNexus.Api.csproj" />
+    <None Include="../../scripts/sql/002-upgrade-empty-accounting-entries.sql"
+          Link="SqlMigrations/002-upgrade-empty-accounting-entries.sql"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
