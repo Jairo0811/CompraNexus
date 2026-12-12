@@ -22,7 +22,7 @@ public class DomainTests
     }
 
     [Fact]
-    public async Task AccountingPreview_GroupsDebitsByInventoryTypeAndBalancesAgainstAccountsPayable()
+    public async Task AccountingPreview_BlocksRepeatedDebitCreditAccountAndAcceptsCorrectedConfiguration()
     {
         var options = new DbContextOptionsBuilder<CompraNexusDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
@@ -59,15 +59,25 @@ public class DomainTests
         var gateway = new AccountingGateway(new HttpClient(), new ConfigurationBuilder().Build(), db);
         var preview = await gateway.BuildPreviewAsync(order.Id, CancellationToken.None);
 
+        Assert.False(preview.IsBalanced);
+        Assert.False(preview.CanSend);
+        Assert.Contains("débito y crédito", preview.BlockReason);
+        Assert.Equal(3, preview.Lines.Count);
+
+        // Tras corregir la cuenta DB en el catálogo, el asiento vuelve a ser válido.
+        tEquip.DebitAccountId = 80;
+        tEquip.DebitAccountLabel = "80 - Compra de Mercancias";
+        await db.SaveChangesAsync();
+        preview = await gateway.BuildPreviewAsync(order.Id, CancellationToken.None);
         Assert.True(preview.IsBalanced);
         Assert.True(preview.CanSend);
         Assert.Equal(7, preview.AuxiliarySystemId);
         Assert.Equal(82000m, preview.TotalDebit);
         Assert.Equal(82000m, preview.TotalCredit);
         Assert.Equal(3, preview.Lines.Count);
-        Assert.Contains(preview.Lines, l => l.Movement == "DB" && l.AccountId == 6 && l.Amount == 80000m);
+        Assert.Contains(preview.Lines, l => l.Movement == "DB" && l.AccountId == 80 && l.Amount == 80000m);
         Assert.Contains(preview.Lines, l => l.Movement == "DB" && l.AccountId == 50 && l.Amount == 2000m);
-        Assert.Contains(preview.Lines, l => l.Movement == "CR" && l.AccountId == 82 && l.Amount == 82000m);
+        Assert.Contains(preview.Lines, l => l.Movement == "CR" && l.AccountId == 6 && l.Amount == 82000m);
         Assert.Contains("\"sistemaAuxiliarId\": 7", preview.PayloadJson);
     }
 

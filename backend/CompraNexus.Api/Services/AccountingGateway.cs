@@ -143,6 +143,9 @@ public sealed class AccountingGateway : IAccountingGateway
                     $"Solo se pueden contabilizar órdenes en estado {OrderRules.Received}. Estado actual: {order.Status}.");
 
             var draft = await BuildDraftAsync(order, ct);
+            if (draft.Lines.Any(l => l.Movement == "DB" && l.AccountId == _options.AccountsPayableAccountId))
+                throw new InvalidOperationException(
+                    $"La cuenta {_options.AccountsPayableAccountId} está configurada como débito y crédito en la misma orden. Verifique el catálogo del WS de Contabilidad.");
             if (!draft.IsBalanced || draft.TotalDebit <= 0 || draft.Lines.Count < 2)
                 throw new InvalidOperationException("El asiento contable no cumple la partida doble (DB = CR > 0).");
 
@@ -506,7 +509,12 @@ public sealed class AccountingGateway : IAccountingGateway
             draftLines.Select(l => new MovimientoPublicoDto(l.AccountId, l.Movement, l.Amount, l.Description)).ToList());
 
         var payloadJson = JsonSerializer.Serialize(payload, PrettyJson);
-        var balanced = totalDebit > 0 && totalDebit == totalCredit && draftLines.Count is >= 2 and <= 100;
+        // Debitar y acreditar la misma cuenta anula el efecto económico del asiento.
+        // Nunca transmitir esa partida aunque las sumas DB/CR coincidan.
+        var repeatedAccount = draftLines.Any(l => l.Movement == "DB"
+            && l.AccountId == _options.AccountsPayableAccountId);
+        var balanced = totalDebit > 0 && totalDebit == totalCredit
+            && draftLines.Count is >= 2 and <= 100 && !repeatedAccount;
 
         return new BatchDraft(payload, payloadJson, totalDebit, totalCredit, balanced, draftLines);
     }
@@ -520,6 +528,8 @@ public sealed class AccountingGateway : IAccountingGateway
             return (false, "Envío en curso.");
         if (!OrderRules.CanAccount(order.Status))
             return (false, $"La orden debe estar en estado {OrderRules.Received} para enviarse a Contabilidad (estado actual: {order.Status}).");
+        if (draft.Lines.Any(l => l.Movement == "DB" && l.AccountId == _options.AccountsPayableAccountId))
+            return (false, $"La cuenta {_options.AccountsPayableAccountId} está configurada a la vez como débito y crédito. Configure cuentas contables distintas verificadas con Contabilidad.");
         if (!draft.IsBalanced)
             return (false, "El total de la orden debe ser mayor que cero y cumplir partida doble (DB = CR).");
         return (true, null);

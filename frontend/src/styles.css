@@ -2130,3 +2130,14 @@ td strong {
     width: 100%;
   }
 }
+
+/* Validación dominicana de cédula/RNC en proveedores */
+.field>label[for="supplier-tax-id"]{font-size:12px;font-weight:700;color:var(--ink-secondary)}
+.tax-id-entry{display:flex;gap:9px;align-items:stretch}
+.tax-id-entry input{min-width:0;flex:1}
+.tax-id-entry .button{flex:none}
+.tax-id-feedback{display:block;line-height:1.5;font-size:12px;margin-top:7px;font-weight:650}
+.tax-id-feedback.valid{color:#13735f}
+.tax-id-feedback.invalid{color:#a7353d}
+.tax-id-hint{display:block;font-size:11px;line-height:1.5;color:var(--ink-muted);margin-top:5px}
+@media(max-width:540px){.tax-id-entry{flex-wrap:wrap}.tax-id-entry .button{width:100%}}
