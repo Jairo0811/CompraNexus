@@ -127,3 +127,17 @@ de `MaxAttempts`**, que ya no se reinicia. El envío masivo solo selecciona
 En modo local sin URL/clave se permite **Preparar asiento local** y conservar el
 lote `Pendiente` sin emitir petición externa. Ese registro no prueba una
 contabilización en el WS.
+
+## Recepción concurrente de mercancía
+
+En SQL Server, `POST /api/purchase-orders/{id}/receive` reclama la transición
+`Aprobada → Recibida` mediante una actualización condicional **dentro de
+una transacción**. Cada artículo se incrementa con una sentencia atómica
+`Stock = Stock + cantidad`, evitando sobrescribir existencias cuando dos
+órdenes diferentes se reciben simultáneamente. La misma orden solo se
+recibe una vez; solicitudes concurrentes adicionales obtienen **HTTP 409**
+sin aumentar stock.
+
+Las pruebas sobre **SQL Server temporal** cubren ambas situaciones.
+Este comportamiento no realiza ninguna modificación hasta que el usuario
+ejecuta explícitamente la recepción de una orden desde la aplicación.
