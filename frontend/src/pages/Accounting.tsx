@@ -83,7 +83,7 @@ export function Accounting() {
       setVerification(res);
       setInspectTab('response');
       if (res.connected) {
-        setNotice(`WS Contabilidad confirmó ${res.entries.length} movimiento(s) para el asiento #${numeroAsiento}.`);
+        setNotice(`El WS devolvió ${res.entries.length} movimiento(s) del asiento #${numeroAsiento}. Esta consulta no concilia automáticamente el lote.`);
       } else {
         setError(res.errorMessage ?? 'No se pudo verificar el asiento remoto.');
       }
@@ -228,7 +228,8 @@ export function Accounting() {
                         <RefreshCw size={16}/>
                       </button>
                     )}
-                    {configured && b.status === 'Enviado' && b.externalEntryNumber && (
+                    {configured && (b.status === 'Enviado' || b.status === 'PorVerificar')
+                      && b.externalEntryNumber && (
                       <button className="icon-button" title="Verificar en WS Contabilidad" disabled={!!busy}
                         aria-label={'Verificar ' + b.purchaseOrderNumber}
                         onClick={() => { setInspecting(b); void verifyRemote(b.externalEntryNumber!); }}>
