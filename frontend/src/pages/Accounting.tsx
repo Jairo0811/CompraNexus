@@ -95,17 +95,18 @@ export function Accounting() {
     {notice && <div className="alert success" role="status">{notice}</div>}
     {error && <div className="alert error" role="alert">{error}</div>}
 
-    <div className={'info-box ' + (configured ? 'ready' : '')}>
+    <div className={'info-box ' + (config?.remotePostingEnabled ? 'ready' : '')}>
       <Link2 size={18}/>
       <div className="ws-config-summary">
-        <strong>{configured ? 'WS Contabilidad configurado' : 'WS Contabilidad sin configurar'}</strong>
+        <strong>{!configured ? 'WS Contabilidad sin configurar' : config?.remotePostingEnabled ? 'WS configurado · envíos habilitados' : 'WS configurado · modo solo lectura / preparación'}</strong>
         {config && (
           <small>
             URL: <span className="mono">{config.baseUrl || '(vacía)'}</span> ·
             X-Api-Key: <strong>{config.hasApiKey ? 'Presente' : 'Faltante'}</strong> ·
             Auxiliar: <strong>#{config.auxiliarySystemId} (Compras)</strong> ·
             CxP (CR): <strong>{config.accountsPayableAccountLabel}</strong> ·
-            Timeout: <strong>{config.timeoutSeconds}s</strong>
+            Timeout: <strong>{config.timeoutSeconds}s</strong> ·
+            POST remoto: <strong>{config.remotePostingEnabled ? 'Autorizado' : 'Deshabilitado por seguridad'}</strong>
           </small>
         )}
       </div>
@@ -180,7 +181,7 @@ export function Accounting() {
           <h2>Historial auditable de envíos a Contabilidad</h2>
           <p>Lotes de partida doble enviados a POST /api/v1/public/entradas-contables/lote</p>
         </div>
-        <button disabled={!configured || !!busy} className="button" onClick={() => void retryAll()}>
+        <button disabled={!config?.remotePostingEnabled || !!busy} className="button" onClick={() => void retryAll()}>
           <RefreshCw size={16}/> {busy === 'retryAll' ? 'Reintentando...' : 'Reintentar pendientes/error'}
         </button>
       </div>
@@ -220,7 +221,7 @@ export function Accounting() {
                       onClick={() => { setInspecting(b); setInspectTab('lines'); setVerification(null); }}>
                       <Eye size={16}/>
                     </button>
-                    {configured && (b.status === 'Pendiente' || b.status === 'Rechazado')
+                    {config?.remotePostingEnabled && (b.status === 'Pendiente' || b.status === 'Rechazado')
                       && b.attempts < (config?.maxAttempts ?? 5) && (
                       <button className="icon-button" title="Reenviar lote" disabled={!!busy}
                         aria-label={'Reintentar ' + b.purchaseOrderNumber}

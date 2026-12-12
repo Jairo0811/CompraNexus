@@ -114,7 +114,8 @@ public sealed record AccountingPreviewView(
     bool IsBalanced,
     string PayloadJson,
     List<AccountingLineView> Lines,
-    AccountingBatchView? ExistingBatch);
+    AccountingBatchView? ExistingBatch,
+    bool RemotePostingEnabled);
 
 public sealed record AccountingSendResult(
     AccountingBatchView Batch,
@@ -131,7 +132,28 @@ public sealed record AccountingConfigStatusView(
     int AccountsPayableAccountId,
     string AccountsPayableAccountLabel,
     int TimeoutSeconds,
-    int MaxAttempts);
+    int MaxAttempts,
+    bool RemotePostingEnabled);
+
+public sealed record AccountingPreflightAccountView(
+    int AccountId,
+    string Movement,
+    string LocalLabel,
+    string? RemoteDescription,
+    bool Found);
+
+/// <summary>Solo lectura. No genera POST ni cambios de estado local.</summary>
+public sealed record AccountingPreflightView(
+    int PurchaseOrderId,
+    bool Configured,
+    bool RemotePostingEnabled,
+    bool CatalogReachable,
+    bool CanSubmitToWs,
+    int AuxiliarySystemId,
+    string? AuxiliarySystemName,
+    List<AccountingPreflightAccountView> Accounts,
+    List<string> Issues,
+    List<string> Warnings);
 
 public sealed record RemoteCatalogView(
     bool Connected,

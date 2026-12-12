@@ -29,6 +29,10 @@ public sealed class AccountingOptions
 
     public int MaxAttempts { get; set; } = 5;
 
+    /// <summary>Solo habilitar tras verificar las cuentas con el equipo de Contabilidad.
+    /// Apagado por defecto incluso cuando hay URL y clave API.</summary>
+    public bool EnableRemotePosting { get; set; } = false;
+
     public string? EffectiveBaseUrl
     {
         get

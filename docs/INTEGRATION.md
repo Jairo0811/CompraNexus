@@ -34,8 +34,8 @@ Todas las peticiones al WS público de Contabilidad utilizan el header `X-Api-Ke
 
 - Cada orden en estado **`Recibida`** genera un único `AccountingBatch` (índice único en `PurchaseOrderId`).
 - Se persisten `RequestPayloadJson`, `ResponsePayloadJson`, `HttpStatusCode`, `ExternalEntryNumber` (`numeroAsiento`), `ExternalLineId`, `PostBalance`, `Attempts` y `SentAtUtc`.
-- Al recibir HTTP **`201 Created`**, la orden pasa a **`Contabilizada`** y queda protegida contra reenvíos duplicados.
-- Errores transitorios (`5xx`, `408`, `429`, timeout/red) pasan a `Error` y pueden reintentarse; errores `400`/`401` pasan a `Rechazado` mostrando `mensaje` y `errores[]` devueltos por el WS.
+- Solo HTTP **`201 Created`** con número externo, cantidad y totales válidos permite pasar a **`Contabilizada`**.
+- Resultados inciertos (`5xx`, `408`, `429`, timeout/red o respuesta `2xx` incompleta) pasan a `PorVerificar`: **no** se reenvían automáticamente, por posible duplicación remota. Los rechazos definidos `400`/`401` pasan a `Rechazado` mostrando `mensaje` y `errores[]` del WS.
 
 
 ## Advertencia de migración desde el segundo parcial
@@ -141,3 +141,32 @@ sin aumentar stock.
 Las pruebas sobre **SQL Server temporal** cubren ambas situaciones.
 Este comportamiento no realiza ninguna modificación hasta que el usuario
 ejecuta explícitamente la recepción de una orden desde la aplicación.
+
+## Preflight de Contabilidad sin transmitir asientos (diciembre 2026)
+
+Antes de usar el **POST** real, CompraNexus permite realizar comprobaciones seguras:
+
+- `GET /api/accounting/preflight/{purchaseOrderId}` (roles Administrador/Contabilidad) consulta el
+  auxiliar configurado y las cuentas de débito/crédito utilizadas por la orden.
+- El preflight realiza exclusivamente **GET** al WS externo y consultas de lectura a SQL Server.
+  **Nunca modifica asientos ni inventario, ni incrementa intentos, ni llama al POST de lote.**
+- Se informa si la cuenta/auxiliar está presente en el catálogo, el nombre real de cada cuenta
+  y los bloqueos vigentes (estado de orden, débito/crédito duplicado, configuración, conexión).
+- El campo `origen` del catálogo indica el movimiento que **aumenta el balance**, y NO
+  permite deducir por sí solo qué movimientos están autorizados. Confirme con el equipo
+  externo que la cuenta de crédito es realmente **Cuentas por Pagar** y que cada cuenta
+  admite la operación prevista.
+- `ACCOUNTING_ENABLE_REMOTE_POSTING=false` es la configuración predeterminada. Aunque
+  exista URL/clave, **no habrá POST** hasta habilitarla explícitamente en el `.env`
+  después de la revisión humana de cuentas y auxiliares.
+- Cuando el envío está habilitado, el backend vuelve a consultar el catálogo en el instante
+  previo al POST. Si no está disponible o faltan IDs, **bloquea el envío**.
+- No se modifica el esquema de SQL Server ni se toca el lote pendiente `OC-1830881`
+  al actualizar el código. El POST sigue requiriendo pulsar una acción de envío autorizada.
+
+**Para prepararlo:** configure `ACCOUNTING_BASE_URL` y `ACCOUNTING_API_KEY` localmente,
+mantenga `ACCOUNTING_ENABLE_REMOTE_POSTING=false`, reinicie solo la API y utilice
+«Validar WS y cuentas (sin enviar)» desde la orden recibida. Tras contrastar
+IDs, nombres y permisos con el equipo externo, habilite explícitamente el envío.
+No publique el `.env` ni comparta `X-Api-Key` en chats o capturas.
+

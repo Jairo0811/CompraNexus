@@ -135,6 +135,7 @@ export interface AccountingPreview {
   payloadJson: string;
   lines: AccountingLine[];
   existingBatch: AccountingBatch | null;
+  remotePostingEnabled: boolean;
 }
 
 export interface AccountingSendResult {
@@ -154,6 +155,7 @@ export interface AccountingConfigStatus {
   accountsPayableAccountLabel: string;
   timeoutSeconds: number;
   maxAttempts: number;
+  remotePostingEnabled: boolean;
 }
 
 export interface SistemaPublico {
@@ -182,6 +184,27 @@ export interface EntradaPublica {
   monto: number;
   estado: boolean;
   balanceCuenta: number | null;
+}
+
+export interface AccountingPreflightAccount {
+  accountId: number;
+  movement: string;
+  localLabel: string;
+  remoteDescription: string | null;
+  found: boolean;
+}
+
+export interface AccountingPreflight {
+  purchaseOrderId: number;
+  configured: boolean;
+  remotePostingEnabled: boolean;
+  catalogReachable: boolean;
+  canSubmitToWs: boolean;
+  auxiliarySystemId: number;
+  auxiliarySystemName: string | null;
+  accounts: AccountingPreflightAccount[];
+  issues: string[];
+  warnings: string[];
 }
 
 export interface RemoteCatalog {

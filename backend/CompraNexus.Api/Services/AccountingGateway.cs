@@ -48,6 +48,7 @@ public sealed class AccountingGateway : IAccountingGateway
     }
 
     public bool Configured => _options.IsConfigured;
+    public bool RemotePostingEnabled => Configured && _options.EnableRemotePosting;
 
     public AccountingConfigStatusView GetConfigStatus() => new(
         Configured,
@@ -58,7 +59,8 @@ public sealed class AccountingGateway : IAccountingGateway
         _options.AccountsPayableAccountId,
         _options.AccountsPayableAccountLabel,
         _options.TimeoutSeconds,
-        _options.MaxAttempts);
+        _options.MaxAttempts,
+        RemotePostingEnabled);
 
     public async Task<AccountingPreviewView> BuildPreviewAsync(int purchaseOrderId, CancellationToken ct)
     {
@@ -86,7 +88,8 @@ public sealed class AccountingGateway : IAccountingGateway
                 existing.TotalDebit == existing.TotalCredit && existing.TotalDebit > 0,
                 existing.RequestPayloadJson ?? "{}",
                 existingView.Lines,
-                existingView);
+                existingView,
+                RemotePostingEnabled);
         }
 
         var draft = await BuildDraftAsync(order, ct);
@@ -109,7 +112,75 @@ public sealed class AccountingGateway : IAccountingGateway
             draft.Lines.Select((l, i) => new AccountingLineView(
                 i + 1, Guid.Empty, l.InventoryTypeId, l.InventoryTypeName, l.AccountId, l.AccountLabel,
                 l.Movement, l.Description, order.OrderDate, l.Amount, AccountingStatus.Pending, null, null)).ToList(),
-            existing is null ? null : ToBatchView(existing));
+            existing is null ? null : ToBatchView(existing),
+            RemotePostingEnabled);
+    }
+
+    /// <summary>Consulta los catálogos del WS por GET. No transmite asientos ni escribe en SQL.</summary>
+    public async Task<AccountingPreflightView> PreflightAsync(int purchaseOrderId, CancellationToken ct)
+    {
+        var order = await LoadOrderForAccountingAsync(purchaseOrderId, asNoTracking: true, ct)
+            ?? throw new KeyNotFoundException("Orden de compra no encontrada.");
+        var existing = await _db.AccountingBatches.AsNoTracking()
+            .FirstOrDefaultAsync(b => b.PurchaseOrderId == purchaseOrderId, ct);
+        var draft = await BuildDraftAsync(order, ct);
+        var (eligible, reason) = EvaluateEligibility(order, existing, draft);
+        return await CheckRemoteCatalogForDraftAsync(order.Id, eligible, reason, draft, ct);
+    }
+
+    private async Task<AccountingPreflightView> CheckRemoteCatalogForDraftAsync(
+        int purchaseOrderId, bool eligible, string? reason, BatchDraft draft, CancellationToken ct)
+    {
+        var issues = new List<string>();
+        var warnings = new List<string>
+        {
+            "Confirme manualmente con Contabilidad que cada ID corresponde a la cuenta correcta (especialmente CxP), su naturaleza y sus permisos. El campo origen indica qué movimiento aumenta el balance, no qué movimientos están autorizados."
+        };
+
+        if (!eligible) issues.Add(reason ?? "La orden no cumple los requisitos para contabilizar.");
+        if (!Configured)
+            issues.Add("Falta configurar Accounting:BaseUrl y Accounting:ApiKey.");
+        if (!_options.EnableRemotePosting)
+            issues.Add("El envío real está deshabilitado. Tras la aprobación manual de cuentas, configure ACCOUNTING_ENABLE_REMOTE_POSTING=true en .env.");
+
+        RemoteCatalogView? catalog = null;
+        if (Configured)
+        {
+            catalog = await FetchRemoteCatalogAsync(ct);
+            if (!catalog.Connected)
+                issues.Add("No se pudo validar el catálogo del WS: " + (catalog.ErrorMessage ?? "Error de comunicación."));
+        }
+
+        string? auxName = null;
+        if (catalog is { Connected: true })
+        {
+            var aux = catalog.AuxiliarySystems.FirstOrDefault(s => s.Id == _options.AuxiliarySystemId);
+            if (aux is null)
+                issues.Add($"El auxiliar #{_options.AuxiliarySystemId} no aparece en el catálogo del WS.");
+            else
+                auxName = aux.Nombre;
+        }
+
+        var checks = new List<AccountingPreflightAccountView>();
+        foreach (var line in draft.Lines.DistinctBy(l => (l.AccountId, l.Movement)))
+        {
+            var remote = catalog is { Connected: true }
+                ? catalog.Accounts.FirstOrDefault(a => a.Id == line.AccountId)
+                : null;
+            var found = remote is not null;
+            checks.Add(new AccountingPreflightAccountView(
+                line.AccountId, line.Movement, line.AccountLabel, remote?.Descripcion, found));
+            if (catalog is { Connected: true } && !found)
+                issues.Add($"La cuenta #{line.AccountId} ({line.Movement}) no aparece entre las cuentas transaccionales del WS.");
+        }
+
+        if (draft.Lines.Any(l => l.Movement == "DB" &&
+            l.AccountId == _options.AccountsPayableAccountId))
+            issues.Add($"La cuenta #{_options.AccountsPayableAccountId} se usa como débito y crédito en la misma orden.");
+
+        return new AccountingPreflightView(
+            purchaseOrderId, Configured, RemotePostingEnabled, catalog?.Connected == true,
+            issues.Count == 0, _options.AuxiliarySystemId, auxName, checks, issues, warnings);
     }
 
     public async Task<AccountingSendResult> SendOrderAsync(int purchaseOrderId, CancellationToken ct)
@@ -160,6 +231,16 @@ public sealed class AccountingGateway : IAccountingGateway
             if (!draft.IsBalanced || draft.TotalDebit <= 0 || draft.Lines.Count < 2)
                 throw new InvalidOperationException("El asiento contable no cumple la partida doble (DB = CR > 0).");
 
+            // Fallar antes de crear/marcar un lote Enviando y antes de cualquier POST.
+            if (RemotePostingEnabled)
+            {
+                var preflight = await CheckRemoteCatalogForDraftAsync(
+                    order.Id, true, null, draft, ct);
+                if (!preflight.CanSubmitToWs)
+                    throw new InvalidOperationException(
+                        "Envío detenido por validación de catálogo: " + string.Join(" | ", preflight.Issues));
+            }
+
             if (batch is null)
             {
                 batch = CreateBatchEntity(order, draft);
@@ -194,13 +275,13 @@ public sealed class AccountingGateway : IAccountingGateway
                 await _db.SaveChangesAsync(ct);
             }
 
-            if (!Configured)
+            if (!RemotePostingEnabled)
             {
+                var message = !Configured
+                    ? "Asiento local preparado sin transmisión al WS. Configure URL y clave para consultar el catálogo."
+                    : "Asiento local preparado sin transmisión al WS. Verifique las cuentas con Contabilidad y habilite explícitamente ACCOUNTING_ENABLE_REMOTE_POSTING.";
                 return new AccountingSendResult(
-                    ToBatchView(batch),
-                    Configured: false,
-                    AlreadySent: false,
-                    "Asiento preparado y guardado en estado Pendiente. Configure Accounting:BaseUrl y Accounting:ApiKey para enviarlo al WS.");
+                    ToBatchView(batch), Configured, AlreadySent: false, message);
             }
 
             await TransmitBatchLockedAsync(batch, order, ct);
@@ -225,8 +306,8 @@ public sealed class AccountingGateway : IAccountingGateway
 
     public async Task<(int Sent, int Remaining, int Rejected)> RetryPendingAsync(CancellationToken ct)
     {
-        if (!Configured)
-            throw new InvalidOperationException("Configure Accounting:BaseUrl y Accounting:ApiKey primero.");
+        if (!RemotePostingEnabled)
+            throw new InvalidOperationException("El envío externo está deshabilitado hasta configurar el WS y aprobar el catálogo de cuentas.");
 
         var retryIds = await _db.AccountingBatches.AsNoTracking()
             .Where(b => b.Status == AccountingStatus.Pending && b.Attempts == 0)
