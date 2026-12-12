@@ -101,7 +101,7 @@ public class AccountingGatewayTests
         db.PurchaseOrders.Add(order);
         await db.SaveChangesAsync();
 
-        var httpHandler = useCatalogStub
+        HttpMessageHandler httpHandler = useCatalogStub
             ? new StubCatalogHandler(handler, accountsJson ?? DefaultCatalogAccounts,
                 systemsJson ?? DefaultCatalogSystems)
             : handler;
