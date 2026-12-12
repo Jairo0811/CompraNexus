@@ -4,16 +4,16 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('compranexus-align-' + [guid]::NewGuid().ToString('N') + '.env')
 $checker = Join-Path $PSScriptRoot 'Test-SqlCredentialAlignment.ps1'
 try {
-    [IO.File]::WriteAllText($temp, "MSSQL_SA_PASSWORD=SimuladaFuerte900!\r\nACCOUNTING_ENABLE_REMOTE_POSTING=false\r\n")
+    [IO.File]::WriteAllText($temp, "MSSQL_SA_PASSWORD=SimuladaFuerte900!`r`nACCOUNTING_ENABLE_REMOTE_POSTING=false`r`n")
     $output = (& $checker -CheckFileOnly -EnvFile $temp) -join [Environment]::NewLine
     if ($output -notmatch 'Estructura de .env: OK' -or $output -match 'SimuladaFuerte') {
         throw 'Validacion de estructura insegura o fallida.'
     }
 
     foreach ($invalid in @(
-        "ACCOUNTING_ENABLE_REMOTE_POSTING=false\r\n",
-        "MSSQL_SA_PASSWORD=\r\n",
-        "MSSQL_SA_PASSWORD=UnaFalsa1!\r\nMSSQL_SA_PASSWORD=OtraFalsa2!\r\n"
+        "ACCOUNTING_ENABLE_REMOTE_POSTING=false`r`n",
+        "MSSQL_SA_PASSWORD=`r`n",
+        "MSSQL_SA_PASSWORD=UnaFalsa1!`r`nMSSQL_SA_PASSWORD=OtraFalsa2!`r`n"
     )) {
         [IO.File]::WriteAllText($temp, $invalid)
         $failed = $false
