@@ -65,9 +65,6 @@ public class SqlServerIntegrationTests : SqlServerTestBase
         // Esta base es temporal y exclusiva del test. Nunca se usa la base real.
         await using var db = NewDb();
         await db.Database.ExecuteSqlRawAsync("DROP TABLE dbo.AccountingEntries");
-        // EnsureCreated builds the NEW model, so remove the empty batch table as
-        // well to reproduce the actual second-partial legacy state (no batches).
-        await db.Database.ExecuteSqlRawAsync("DROP TABLE dbo.AccountingBatches");
         await db.Database.ExecuteSqlRawAsync("""
             CREATE TABLE dbo.AccountingEntries (
                 Id int IDENTITY(1,1) NOT NULL PRIMARY KEY,
@@ -96,6 +93,9 @@ public class SqlServerIntegrationTests : SqlServerTestBase
     {
         // Only this disposable per-test database is ever modified.
         await db.Database.ExecuteSqlRawAsync("DROP TABLE dbo.AccountingEntries");
+        // EnsureCreated builds the NEW model, so remove the empty batch table as
+        // well to reproduce the actual second-partial legacy state (no batches).
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE dbo.AccountingBatches");
         await db.Database.ExecuteSqlRawAsync("""
             CREATE TABLE dbo.AccountingEntries
             (
