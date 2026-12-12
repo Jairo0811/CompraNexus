@@ -438,6 +438,128 @@ Documentación técnica: [integración contable y límites](docs/INTEGRATION.md)
 
 ---
 
+## ✨ Avances incorporados para el examen final — 12 de diciembre de 2026
+
+Esta actualización amplía el sistema del segundo parcial **sin sustituir sus CRUD, su equipo académico ni su documentación anterior**. La rama `main` integra la evolución de la gestión de compras y la preparación del intercambio con Contabilidad.
+
+### Flujo de una orden de compra
+
+```text
+Borrador ── Aprobar ──► Aprobada ── Recibir ──► Recibida ── Contabilizar ──► Contabilizada
+   │                      │
+   └──── Anular ──────────┴──── Anular
+```
+
+- **Borrador:** creación y edición de encabezado, proveedor y líneas; eliminación permitida mientras no tenga lote contable.
+- **Aprobada:** lista para recepción; no se edita como borrador.
+- **Recibida:** la recepción suma existencias a los artículos de la orden en una operación transaccional.
+- **Contabilizada:** se registra después de la aceptación del lote por el WS de Contabilidad.
+- **Anulada:** estado terminal permitido desde Borrador o Aprobada.
+
+El backend valida transiciones y permisos; los botones del frontend no son la única barrera.
+
+### Mejoras funcionales y de interfaz
+
+| Área | Funcionalidad añadida o ampliada |
+|---|---|
+| **Dashboard** | Panel operativo renovado con indicadores de compras, órdenes recibidas/contabilizadas y pendientes contables. |
+| **Órdenes** | Formulario dedicado `OrderComposer.tsx` para crear y editar borradores, líneas de artículos, cantidades y costos; vista detallada `OrderDetail.tsx`. |
+| **Inventario** | Tipos de inventario con cuenta débito asociada y actualización de stock al recibir órdenes. |
+| **Consultas** | Filtros de órdenes por departamento, empleado, proveedor, estado, fechas y búsqueda. |
+| **Contabilidad** | Vista de lotes y asientos, previsualización, verificación remota y reintentos según permisos y configuración. |
+| **Seguridad** | Sesiones autenticadas, roles `Administrador`, `Compras` y `Contabilidad`; protección antiforgery en operaciones de escritura. |
+| **Identificación dominicana** | Botón **Validar** en Proveedores y comprobación en la API del formato y dígito de control de cédula/RNC. |
+
+> La validación de cédula/RNC es **matemática**, no una consulta de identidad a la JCE ni una certificación del RNC ante la DGII. Los accesos visibles y las operaciones permitidas dependen del rol autenticado.
+
+### Contabilidad: alcance implementado y límites
+
+El adaptador `AccountingGateway` utiliza el contrato de referencia versionado en
+[`api-contabilidad.swagger.json`](api-contabilidad.swagger.json), construye asientos
+de partida doble, registra `AccountingBatches` y los renglones de `AccountingEntries`,
+y contempla errores y reintentos. Usa `X-Api-Key` cuando se configura una API remota.
+
+La contrapartida configurada por defecto actualmente es el **ID 6**; el catálogo de
+tipos de inventario también puede asignar **ID 6 como débito**. El backend **bloquea
+asientos que debiten y acrediten la misma cuenta**. Antes de enviar movimientos reales,
+es obligatorio confirmar con el equipo de Contabilidad el ID, la naturaleza y los
+permisos de movimiento de cada cuenta. **No existe evidencia documentada aquí de
+un envío exitoso a la instancia real del otro grupo.**
+
+Véase [contrato, variables, auditoría y límites](docs/INTEGRATION.md).
+
+### 🛡️ Actualización conservadora desde la base del segundo parcial
+
+En instalaciones antiguas, `dbo.AccountingEntries` podía tener un esquema sin
+`AccountingBatchId`. La API detecta esa incompatibilidad y detiene la actualización
+con el error SQL **`51042`**, en vez de destruir o reemplazar automáticamente la
+tabla. No debe interpretarse como una falla de conectividad de SQL Server.
+
+Para el **caso específico de una tabla antigua con cero asientos** y sin
+`AccountingBatches`, se incorporó el procedimiento manual
+[`scripts/sql/002-upgrade-empty-accounting-entries.sql`](scripts/sql/002-upgrade-empty-accounting-entries.sql):
+
+1. Mantener SQL Server activo y detener `api` y `frontend`.
+2. Crear un respaldo `BACKUP DATABASE ... WITH COPY_ONLY, CHECKSUM`, comprobarlo con
+   `RESTORE VERIFYONLY` y copiar el archivo `.bak` **fuera del volumen Docker**.
+3. Verificar que la tabla anterior contiene **0 registros** y que no existe
+   `AccountingBatches`.
+4. Ejecutar el script manualmente mediante `sqlcmd -b` en la base correcta.
+   **Archiva** la tabla vacía como `AccountingEntries_Legacy_2026` y renombra
+   sus restricciones; **no elimina tablas ni registros**.
+5. Iniciar la API para que `SchemaPatches` cree las nuevas tablas y comprobar
+   `AccountingEntries.AccountingBatchId`, `AccountingBatches` y los datos de compras.
+
+El script rechaza una tabla con asientos históricos, un estado parcial o dependencias
+no previstas. **No sirve para migrar asientos existentes**: ese escenario necesita
+un procedimiento diferente y una verificación de saldos. Nunca usar
+`docker compose down -v` para actualizar o solucionar errores.
+
+Detalles de ejecución y límites: [docs/INTEGRATION.md](docs/INTEGRATION.md).
+
+### Evidencia de validación local (12/12/2026)
+
+En una instalación de desarrollo con **Windows PowerShell 5.1, Docker Desktop Linux
+y SQL Server 2022**, se obtuvo lo siguiente tras aplicar el procedimiento anterior:
+
+| Verificación | Evidencia |
+|---|---|
+| Respaldo de la BD | `BACKUP DATABASE` y `RESTORE VERIFYONLY` completados; copia `.bak` exportada fuera de Docker. |
+| Tabla heredada | `AccountingEntries_Legacy_2026` presente después del archivado. |
+| Esquema nuevo | `AccountingEntries`, `AccountingBatches` y columna `AccountingBatchId` presentes. |
+| API | `GET http://localhost:5098/health` respondió `status: ok` y conexión a SQL Server. |
+| Frontend | `GET http://localhost:8088` respondió **HTTP 200**. |
+| Persistencia local | Se observaron registros en `PurchaseOrders`, `Suppliers` y `Articles` tras la actualización. |
+
+Esta comprobación corresponde a **una instalación local concreta**; no demuestra
+por sí sola que los flujos de interfaz, los saldos ni los envíos remotos estén
+certificados. Tampoco sustituye una comparación de conteos antes/después de la
+migración en otros entornos.
+
+La integración del código y el procedimiento SQL disponen de pruebas automatizadas
+en GitHub Actions, incluyendo xUnit sobre una base SQL Server efímera,
+Vitest/Playwright y comprobaciones de PowerShell:
+[ver workflow](.github/workflows/ci.yml).
+
+### Diagnóstico rápido de la instalación
+
+Desde la raíz del repositorio:
+
+```powershell
+docker compose ps
+docker compose logs --since 5m --tail 80 api
+Invoke-RestMethod http://localhost:5098/health
+Invoke-WebRequest http://localhost:8088 -UseBasicParsing |
+    Select-Object StatusCode
+```
+
+Si `/health` falla, comprobar los registros **recientes** de la API y el estado
+del contenedor; `docker compose logs --tail` puede incluir errores antiguos.
+Si aparece `51042`, revisar primero el esquema contable y los respaldos,
+**sin** eliminar volúmenes ni repetir migraciones a ciegas.
+
+---
+
 ## ☁️ Estado del despliegue final
 
 Docker Compose ya permite levantar localmente SQL Server, API y frontend. Sin embargo, para considerar cumplido el examen final todavía faltan:
