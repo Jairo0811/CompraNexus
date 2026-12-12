@@ -519,7 +519,7 @@ public sealed class AccountingGateway : IAccountingGateway
         return new BatchDraft(payload, payloadJson, totalDebit, totalCredit, balanced, draftLines);
     }
 
-    private static (bool CanSend, string? BlockReason) EvaluateEligibility(
+    private (bool CanSend, string? BlockReason) EvaluateEligibility(
         PurchaseOrder order, AccountingBatch? existing, BatchDraft draft)
     {
         if (existing is not null && existing.Status == AccountingStatus.Sent)
