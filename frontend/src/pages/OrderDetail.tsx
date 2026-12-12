@@ -149,9 +149,9 @@ export function OrderDetail({
   const handlePreflight = () => void runAction('preflight', async () => {
     const result = await api<AccountingPreflight>('/accounting/preflight/' + orderId);
     setPreflight(result);
-    setNotice(result.canSubmitToWs
-      ? 'Validación técnica satisfactoria. Revise las descripciones y autorizaciones de cuentas antes de enviar.'
-      : 'Comprobación completada: todavía existen bloqueos para transmitir al WS.');
+    setNotice(result.catalogReachable
+      ? 'Catálogo del WS consultado sin enviar asientos. Revise las cuentas y los avisos antes de habilitar envíos.'
+      : 'Diagnóstico completado sin enviar asientos. Revise la configuración y los bloqueos.');
   });
 
   const handleVerifyRemote = (numeroAsiento: number) => void runAction('verify', async () => {
@@ -240,7 +240,7 @@ export function OrderDetail({
             <PackageCheck size={16}/> {busyAction === 'receive' ? 'Registrando recepción...' : 'Recibir mercancía (+Stock)'}
           </button>
         )}
-        {canAccount && order.status === 'Recibida' && preview?.configured && (
+        {canAccount && order.status === 'Recibida' && (
           <button className="button secondary" disabled={!!busyAction} onClick={handlePreflight}>
             <ShieldCheck size={15}/> {busyAction === 'preflight' ? 'Validando...' : 'Validar WS y cuentas (sin enviar)'}
           </button>
@@ -397,7 +397,7 @@ export function OrderDetail({
             <h2>Comprobante Contable · Partida Doble</h2>
             <p>
               Auxiliar #{preview.auxiliarySystemId} (Compras) ·
-              {preview.configured ? ' Conectado a WS Contabilidad' : ' Modo local / vista previa'}
+              {preflight?.catalogReachable ? ' Catálogo WS consultado (solo lectura)' : preview.configured ? ' WS configurado (conexión aún sin validar)' : ' Modo local / vista previa'}
             </p>
           </div>
           <div className="detail-badges">

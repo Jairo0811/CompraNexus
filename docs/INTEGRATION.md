@@ -148,6 +148,8 @@ Antes de usar el **POST** real, CompraNexus permite realizar comprobaciones segu
 
 - `GET /api/accounting/preflight/{purchaseOrderId}` (roles Administrador/Contabilidad) consulta el
   auxiliar configurado y las cuentas de débito/crédito utilizadas por la orden.
+- El botón de preflight se muestra en las órdenes `Recibida` incluso sin configurar el WS: así informa los bloqueos sin exigir credenciales ni crear/transmitir asientos.
+- La presencia de URL y API Key solo indica **configuración**, nunca conexión verificada. La conectividad se confirma con la consulta GET al catálogo.
 - El preflight realiza exclusivamente **GET** al WS externo y consultas de lectura a SQL Server.
   **Nunca modifica asientos ni inventario, ni incrementa intentos, ni llama al POST de lote.**
 - Se informa si la cuenta/auxiliar está presente en el catálogo, el nombre real de cada cuenta
